@@ -1,36 +1,38 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Brigade State
 
-## Getting Started
+Aplikasi web berbasis **Next.js (App Router + TypeScript + Tailwind CSS + Framer Motion)** dengan desain 3 slide sesuai `BrigadeState.pdf` dan lapisan keamanan autentikasi sisi server.
 
-First, run the development server:
+## Fitur Utama & Animasi
+1. **Slide 1 — Splash Screen**
+   - Animasi *fade-in* layar, background wave, logo Akpol (kiri atas), logo Polri (kanan atas), dan tipografi `BRIGADE STATE`.
+   - Teks `TAP ANYWHERE TO CONTINUE` berkedip halus pada rentang transparansi **0% – 60%**.
+2. **Slide 2 — Passcode Screen**
+   - Transisi halus `BRIGADE STATE` naik ke atas.
+   - 6 slot PIN kaca (*glassmorphism*) muncul satu per satu dengan animasi *fade-in* dan *slide-up*.
+   - Teks `ENTER THE PASSCODE` berkedip halus pada rentang transparansi **0% – 60%**.
+   - Jika passcode salah, `ENTER THE PASSCODE` berganti menjadi `WRONG PASSWORD` disertai efek getar halus pada slot PIN.
+3. **Slide 3 — Dashboard**
+   - Transisi elegan *slide-up* dan *fade-in* untuk setiap elemen: header `BRIGADE STATE`, 6 ikon `APK ICON` (grid 2×3), jam waktu nyata (WIB, format `12.00`), dan tanggal bahasa Indonesia (`SELASA, 22 DESEMBER 2026`).
+   - Tombol `LOCK` untuk mengakhiri sesi dengan aman.
 
+## Arsitektur Keamanan
+- **Verifikasi sisi server (`POST /api/auth/verify`)**: Passcode tidak pernah dikirim atau disimpan di bundle client.
+- **Hashing & perbandingan konstan**: Menggunakan `crypto.scryptSync` (dengan *salt* unik) dan `crypto.timingSafeEqual` untuk mencegah *timing attack*.
+- **Session Cookie aman**: Token ditandatangani dengan **HMAC-SHA256**, disimpan sebagai cookie `HttpOnly`, `SameSite=Lax`, dan `Secure` (di mode produksi).
+- **Rate Limiting**: Perlindungan *brute-force* berbasis IP (maksimal 5 percobaan gagal per menit, respons `429 Too Many Requests`).
+- **HTTP Security Headers**: Konfigurasi `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `HSTS`, dan menonaktifkan `X-Powered-By`.
+
+## Menjalankan Proyek
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Passcode default untuk pengujian lokal di `.env.local`: **`123456`**
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+### Mengganti Passcode
+Buat hash baru dengan perintah:
+```bash
+node -e "const c=require('crypto'); const s=c.randomBytes(16).toString('hex'); console.log(s+':'+c.scryptSync('PIN_6_DIGIT_BARU',s,64).toString('hex'))"
+```
+Lalu perbarui nilai `BRIGADE_PASSCODE_HASH` di `.env.local` (dan buat `SESSION_SECRET` acak baru untuk produksi).

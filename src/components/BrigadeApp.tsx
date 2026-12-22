@@ -1,0 +1,649 @@
+"use client";
+
+import Image from "next/image";
+import { AnimatePresence, motion, type Variants } from "framer-motion";
+import { Lock, ArrowUpRight, ShieldCheck, Loader2 } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+} from "react";
+
+type Slide = 1 | 2 | 3;
+
+interface BrigadeAppProps {
+  initialAuthenticated: boolean;
+}
+
+const PIN_LENGTH = 6;
+
+const INDONESIAN_DAYS = [
+  "MINGGU",
+  "SENIN",
+  "SELASA",
+  "RABU",
+  "KAMIS",
+  "JUMAT",
+  "SABTU",
+];
+
+const INDONESIAN_MONTHS = [
+  "JANUARI",
+  "FEBRUARI",
+  "MARET",
+  "APRIL",
+  "MEI",
+  "JUNI",
+  "JULI",
+  "AGUSTUS",
+  "SEPTEMBER",
+  "OKTOBER",
+  "NOVEMBER",
+  "DESEMBER",
+];
+
+const APP_SLOTS = [
+  { id: "slot-1", label: "APK ICON" },
+  { id: "slot-2", label: "APK ICON" },
+  { id: "slot-3", label: "APK ICON" },
+  { id: "slot-4", label: "APK ICON" },
+  { id: "slot-5", label: "APK ICON" },
+  { id: "slot-6", label: "APK ICON" },
+];
+
+const EASE_ELEGANT = [0.22, 1, 0.36, 1] as const;
+
+const slide3ItemVariants: Variants = {
+  hidden: { opacity: 0, y: 26 },
+  visible: (delayIndex: number) => ({
+    opacity: 1,
+    y: 0,
+    transition: {
+      duration: 0.72,
+      delay: 0.12 + delayIndex * 0.08,
+      ease: EASE_ELEGANT,
+    },
+  }),
+};
+
+function formatIndonesianClock(now: Date): { time: string; date: string } {
+  // Display real-time clock in WIB (Asia/Jakarta) with dot separator like "12.00"
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jakarta",
+    weekday: "short",
+    day: "numeric",
+    month: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    map[p.type] = p.value;
+  }
+
+  const weekdayMap: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+  };
+
+  const dayIndex = weekdayMap[map.weekday] ?? now.getDay();
+  const monthIndex = Math.max(0, Number(map.month ?? "1") - 1);
+  const hour = map.hour === "24" ? "00" : (map.hour ?? "00");
+  const minute = map.minute ?? "00";
+
+  return {
+    time: `${hour}.${minute}`,
+    date: `${INDONESIAN_DAYS[dayIndex]}, ${map.day} ${INDONESIAN_MONTHS[monthIndex]} ${map.year}`,
+  };
+}
+
+export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
+  const [slide, setSlide] = useState<Slide>(initialAuthenticated ? 3 : 1);
+  const [pin, setPin] = useState<string>("");
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [shakeKey, setShakeKey] = useState(0);
+  const [retryCountdown, setRetryCountdown] = useState(0);
+  const [clock, setClock] = useState<{ time: string; date: string }>({
+    time: "--.--",
+    date: "",
+  });
+
+  const hiddenInputRef = useRef<HTMLInputElement>(null);
+
+  // Live clock for Slide 3
+  useEffect(() => {
+    const updateClock = () => setClock(formatIndonesianClock(new Date()));
+    updateClock();
+    const timer = setInterval(updateClock, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Countdown timer when rate-limited (429)
+  useEffect(() => {
+    if (retryCountdown <= 0) return;
+    const timer = setInterval(() => {
+      setRetryCountdown((prev) => {
+        if (prev <= 1) {
+          setErrorMessage(null);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [retryCountdown]);
+
+  // Focus hidden input when entering Slide 2
+  useEffect(() => {
+    if (slide === 2) {
+      const id = setTimeout(() => {
+        hiddenInputRef.current?.focus({ preventScroll: true });
+      }, 300);
+      return () => clearTimeout(id);
+    }
+  }, [slide]);
+
+  const submitPasscode = useCallback(
+    async (candidate: string) => {
+      if (isVerifying || retryCountdown > 0 || candidate.length !== PIN_LENGTH) {
+        return;
+      }
+
+      setIsVerifying(true);
+      setErrorMessage(null);
+
+      try {
+        const res = await fetch("/api/auth/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ passcode: candidate }),
+          cache: "no-store",
+        });
+
+        if (res.ok) {
+          setPin("");
+          setErrorMessage(null);
+          setSlide(3);
+          return;
+        }
+
+        if (res.status === 429) {
+          const data = (await res.json().catch(() => ({}))) as {
+            retryAfter?: number;
+          };
+          const waitSeconds = data.retryAfter ?? 60;
+          setRetryCountdown(waitSeconds);
+          setErrorMessage("TOO_MANY_ATTEMPTS");
+          setShakeKey((k) => k + 1);
+          setPin("");
+          return;
+        }
+
+        setErrorMessage("WRONG PASSWORD");
+        setShakeKey((k) => k + 1);
+        setTimeout(() => {
+          setPin("");
+          hiddenInputRef.current?.focus({ preventScroll: true });
+        }, 480);
+      } catch {
+        setErrorMessage("CONNECTION ERROR");
+        setShakeKey((k) => k + 1);
+        setTimeout(() => setPin(""), 480);
+      } finally {
+        setIsVerifying(false);
+      }
+    },
+    [isVerifying, retryCountdown]
+  );
+
+  const handlePinChange = useCallback(
+    (rawValue: string) => {
+      if (isVerifying || retryCountdown > 0) return;
+      const digitsOnly = rawValue.replace(/\D/g, "").slice(0, PIN_LENGTH);
+      if (digitsOnly.length > 0 && errorMessage === "WRONG PASSWORD") {
+        setErrorMessage(null);
+      }
+      setPin(digitsOnly);
+      if (digitsOnly.length === PIN_LENGTH) {
+        void submitPasscode(digitsOnly);
+      }
+    },
+    [errorMessage, isVerifying, retryCountdown, submitPasscode]
+  );
+
+  const handlePaste = useCallback(
+    (e: ClipboardEvent<HTMLInputElement>) => {
+      e.preventDefault();
+      const pasted = e.clipboardData.getData("text");
+      handlePinChange(pasted);
+    },
+    [handlePinChange]
+  );
+
+  // Global keyboard handler for Slides 1 & 2
+  useEffect(() => {
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (slide === 1) {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          setSlide(2);
+        }
+        return;
+      }
+
+      if (slide === 2) {
+        if (
+          document.activeElement === hiddenInputRef.current ||
+          isVerifying ||
+          retryCountdown > 0
+        ) {
+          return;
+        }
+
+        if (/^\d$/.test(e.key)) {
+          e.preventDefault();
+          handlePinChange(pin + e.key);
+        } else if (e.key === "Backspace") {
+          e.preventDefault();
+          handlePinChange(pin.slice(0, -1));
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          handlePinChange("");
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handlePinChange, isVerifying, pin, retryCountdown, slide]);
+
+  const handleSlide1Advance = () => {
+    if (slide === 1) {
+      setSlide(2);
+    }
+  };
+
+  const handleSlide1Key = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      setSlide(2);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      setPin("");
+      setErrorMessage(null);
+      setSlide(1);
+    }
+  };
+
+  const showWrongPassword =
+    errorMessage === "WRONG PASSWORD" ||
+    errorMessage === "CONNECTION ERROR" ||
+    errorMessage === "TOO_MANY_ATTEMPTS";
+
+  const promptText =
+    errorMessage === "TOO_MANY_ATTEMPTS"
+      ? `TERLALU BANYAK PERCOBAAN · ${retryCountdown}S`
+      : errorMessage ?? "ENTER THE PASSCODE";
+
+  return (
+    <motion.main
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 1.1, ease: EASE_ELEGANT }}
+      className="relative min-h-screen w-full overflow-hidden bg-black text-white select-none"
+    >
+      {/* Ambient Background Wave matching the PDF aesthetic */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-hidden"
+      >
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 1.6, ease: EASE_ELEGANT }}
+          className="relative w-[105vw] max-w-[1680px] aspect-[16/7]"
+        >
+          <Image
+            src="/images/bg-wave.png"
+            alt=""
+            fill
+            priority
+            sizes="100vw"
+            className="object-contain opacity-65 brightness-[0.42] contrast-[1.45] saturate-[1.35]"
+          />
+        </motion.div>
+        {/* Subtle dark vignette for depth */}
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 35%, rgba(0,0,0,0.72) 100%)",
+          }}
+        />
+      </div>
+
+      {/* Top Corner Emblems (Slides 1 & 2) */}
+      <AnimatePresence>
+        {(slide === 1 || slide === 2) && (
+          <motion.header
+            key="corner-logos"
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            transition={{ duration: 0.75, delay: 0.15, ease: EASE_ELEGANT }}
+            className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-start justify-between px-6 pt-6 sm:px-10 sm:pt-8 md:px-12 md:pt-10"
+          >
+            <div className="relative h-14 w-12 sm:h-16 sm:w-14 md:h-[76px] md:w-[64px]">
+              <Image
+                src="/images/logo-akpol.png"
+                alt="Logo Akademi Kepolisian"
+                fill
+                priority
+                sizes="(max-width: 640px) 48px, 64px"
+                className="object-contain drop-shadow-[0_2px_12px_rgba(0,0,0,0.7)]"
+              />
+            </div>
+            <div className="relative h-14 w-14 sm:h-16 sm:w-16 md:h-[76px] md:w-[76px]">
+              <Image
+                src="/images/logo-polri.png"
+                alt="Logo Kepolisian Negara Republik Indonesia"
+                fill
+                priority
+                sizes="(max-width: 640px) 56px, 76px"
+                className="object-contain drop-shadow-[0_2px_12px_rgba(0,0,0,0.7)]"
+              />
+            </div>
+          </motion.header>
+        )}
+      </AnimatePresence>
+
+      {/* Slide Content Layer */}
+      <AnimatePresence mode="wait">
+        {slide === 1 && (
+          <motion.section
+            key="slide-1"
+            role="button"
+            tabIndex={0}
+            aria-label="Tap anywhere to continue to passcode entry"
+            onClick={handleSlide1Advance}
+            onKeyDown={handleSlide1Key}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, transition: { duration: 0.45, ease: EASE_ELEGANT } }}
+            transition={{ duration: 0.9, ease: EASE_ELEGANT }}
+            className="relative z-10 flex min-h-screen w-full cursor-pointer flex-col items-center justify-center px-6 focus:outline-none"
+          >
+            {/* Centered Title */}
+            <motion.div
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 1.0, delay: 0.25, ease: EASE_ELEGANT }}
+              className="flex flex-col items-center text-center"
+            >
+              <span className="font-sans text-[1.85rem] font-bold tracking-[0.22em] text-white sm:text-[2.6rem] md:text-[3.35rem] leading-none pl-[0.22em]">
+                BRIGADE
+              </span>
+              <h1 className="font-serif text-[4rem] font-normal tracking-[0.04em] text-white sm:text-[5.5rem] md:text-[7.2rem] leading-[0.95] mt-1">
+                STATE
+              </h1>
+            </motion.div>
+
+            {/* Bottom Prompt (Blinking 0% - 60% opacity) */}
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.8, delay: 0.85, ease: EASE_ELEGANT }}
+              className="fixed inset-x-0 bottom-14 sm:bottom-16 md:bottom-20 flex justify-center px-6"
+            >
+              <p className="animate-blink-60 font-serif text-xs sm:text-sm md:text-[1.1rem] tracking-[0.28em] text-white uppercase text-center pl-[0.28em]">
+                TAP ANYWHERE TO CONTINUE
+              </p>
+            </motion.div>
+          </motion.section>
+        )}
+
+        {slide === 2 && (
+          <motion.section
+            key="slide-2"
+            onClick={() => hiddenInputRef.current?.focus({ preventScroll: true })}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, y: -16, transition: { duration: 0.45, ease: EASE_ELEGANT } }}
+            transition={{ duration: 0.5, ease: EASE_ELEGANT }}
+            className="relative z-10 flex min-h-screen w-full cursor-text flex-col items-center justify-center px-6"
+          >
+            {/* Animated BRIGADE STATE Header moving upward */}
+            <motion.div
+              initial={{ opacity: 0, y: 64, scale: 1.08 }}
+              animate={{ opacity: 1, y: -28, scale: 1 }}
+              transition={{ duration: 0.85, ease: EASE_ELEGANT }}
+              className="flex flex-col items-center text-center mb-10 sm:mb-12"
+            >
+              <span className="font-sans text-[1.6rem] font-bold tracking-[0.22em] text-white sm:text-[2.25rem] md:text-[2.95rem] leading-none pl-[0.22em]">
+                BRIGADE
+              </span>
+              <h1 className="font-serif text-[3.4rem] font-normal tracking-[0.04em] text-white sm:text-[4.8rem] md:text-[6.2rem] leading-[0.95] mt-1">
+                STATE
+              </h1>
+            </motion.div>
+
+            {/* Hidden accessible input for keyboard & mobile numeric keypad */}
+            <input
+              ref={hiddenInputRef}
+              type="password"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={PIN_LENGTH}
+              value={pin}
+              onChange={(e) => handlePinChange(e.target.value)}
+              onPaste={handlePaste}
+              aria-label="Enter 6-digit passcode"
+              className="sr-only"
+              disabled={isVerifying || retryCountdown > 0}
+            />
+
+            {/* 6 Staggered Glassmorphic PIN Slots */}
+            <motion.div
+              key={shakeKey}
+              animate={
+                shakeKey > 0
+                  ? { x: [0, -10, 10, -7, 7, -3, 3, 0] }
+                  : { x: 0 }
+              }
+              transition={{ duration: 0.42, ease: "easeInOut" }}
+              className="flex items-center justify-center gap-2.5 sm:gap-3.5 md:gap-4"
+            >
+              {Array.from({ length: PIN_LENGTH }).map((_, index) => {
+                const isFilled = index < pin.length;
+                const isActive =
+                  index === pin.length && !isVerifying && retryCountdown === 0;
+
+                return (
+                  <motion.div
+                    key={index}
+                    initial={{ opacity: 0, y: 28, scale: 0.92 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    transition={{
+                      duration: 0.55,
+                      delay: 0.32 + index * 0.085,
+                      ease: EASE_ELEGANT,
+                    }}
+                    className={[
+                      "relative flex h-12 w-12 sm:h-16 sm:w-16 md:h-[78px] md:w-[74px] items-center justify-center rounded-[14px] sm:rounded-[18px] md:rounded-[22px] backdrop-blur-md transition-colors duration-200 border",
+                      showWrongPassword && isFilled
+                        ? "bg-red-500/35 border-red-400/50"
+                        : isActive
+                        ? "bg-white/40 border-white/50 shadow-[0_0_24px_rgba(255,255,255,0.12)]"
+                        : "bg-white/30 border-white/15",
+                    ].join(" ")}
+                  >
+                    <AnimatePresence mode="wait">
+                      {isFilled && (
+                        <motion.span
+                          key="dot"
+                          initial={{ scale: 0, opacity: 0 }}
+                          animate={{ scale: 1, opacity: 1 }}
+                          exit={{ scale: 0, opacity: 0 }}
+                          transition={{ duration: 0.16, ease: EASE_ELEGANT }}
+                          className="h-3 w-3 sm:h-3.5 sm:w-3.5 md:h-4 md:w-4 rounded-full bg-white shadow-[0_0_10px_rgba(255,255,255,0.65)]"
+                        />
+                      )}
+                    </AnimatePresence>
+                  </motion.div>
+                );
+              })}
+            </motion.div>
+
+            {/* Verifying Indicator */}
+            <div className="mt-6 h-5 flex items-center justify-center">
+              {isVerifying && (
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 0.7 }}
+                  className="flex items-center gap-2 text-xs tracking-[0.2em] text-white/80 uppercase font-sans"
+                >
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>VERIFYING</span>
+                </motion.div>
+              )}
+            </div>
+
+            {/* Bottom Prompt (Blinking 0% - 60% opacity, replaced by WRONG PASSWORD on error) */}
+            <div className="fixed inset-x-0 bottom-14 sm:bottom-16 md:bottom-20 flex justify-center px-6">
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={promptText}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.3, ease: EASE_ELEGANT }}
+                >
+                  <p
+                    className={[
+                      "animate-blink-60 font-serif text-xs sm:text-sm md:text-[1.1rem] tracking-[0.28em] uppercase text-center pl-[0.28em]",
+                      showWrongPassword ? "text-red-400" : "text-white",
+                    ].join(" ")}
+                  >
+                    {promptText}
+                  </p>
+                </motion.div>
+              </AnimatePresence>
+            </div>
+          </motion.section>
+        )}
+
+        {slide === 3 && (
+          <motion.section
+            key="slide-3"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, transition: { duration: 0.35 } }}
+            transition={{ duration: 0.5, ease: EASE_ELEGANT }}
+            className="relative z-10 flex min-h-screen w-full flex-col justify-between px-6 py-8 sm:px-10 sm:py-10 md:px-16 md:py-12"
+          >
+            {/* Top Centered Header */}
+            <motion.header
+              custom={0}
+              variants={slide3ItemVariants}
+              initial="hidden"
+              animate="visible"
+              className="relative flex w-full items-center justify-center pt-2"
+            >
+              <h1 className="font-sans text-lg sm:text-xl md:text-[1.65rem] font-bold tracking-[0.14em] text-white uppercase pl-[0.14em]">
+                BRIGADE STATE
+              </h1>
+
+              {/* Minimalist Security Lock / Sign Out Button */}
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                title="Kunci & Keluar"
+                aria-label="Kunci sesi dan keluar"
+                className="group absolute right-0 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-[11px] font-sans font-medium tracking-[0.12em] text-white/70 uppercase backdrop-blur-md transition-all duration-300 hover:border-white/35 hover:bg-white/15 hover:text-white cursor-pointer"
+              >
+                <Lock className="h-3.5 w-3.5 transition-transform duration-300 group-hover:scale-105" />
+                <span className="hidden sm:inline">LOCK</span>
+              </button>
+            </motion.header>
+
+            {/* Main Dashboard Content Grid */}
+            <div className="mx-auto my-auto flex w-full max-w-[1220px] flex-col-reverse items-center justify-between gap-12 py-10 lg:flex-row lg:gap-16">
+              {/* Left: 2x3 APK Icon Grid */}
+              <div className="grid grid-cols-3 gap-4 sm:gap-7 md:gap-9 lg:gap-10">
+                {APP_SLOTS.map((slot, idx) => (
+                  <motion.button
+                    key={slot.id}
+                    type="button"
+                    custom={1 + idx}
+                    variants={slide3ItemVariants}
+                    initial="hidden"
+                    animate="visible"
+                    whileHover={{ y: -6, scale: 1.03 }}
+                    whileTap={{ scale: 0.97 }}
+                    className="group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-[#c7c7c7]/95 text-black shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-sm transition-shadow duration-300 hover:bg-white hover:shadow-[0_18px_48px_rgba(255,255,255,0.14)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                  >
+                    <span className="font-sans text-[11px] sm:text-xs font-medium tracking-[0.06em] text-black/85">
+                      {slot.label}
+                    </span>
+                    <ArrowUpRight className="mt-1 h-3.5 w-3.5 text-black/0 transition-all duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-black/60" />
+                  </motion.button>
+                ))}
+              </div>
+
+              {/* Right: Live Clock & Indonesian Date */}
+              <div className="flex flex-col items-center text-center lg:items-center lg:pr-4">
+                <motion.div
+                  custom={7}
+                  variants={slide3ItemVariants}
+                  initial="hidden"
+                  animate="visible"
+                  className="font-sans text-[4.4rem] sm:text-[6.2rem] md:text-[7.5rem] lg:text-[8.4rem] font-bold leading-none tracking-[-0.03em] text-white tabular-nums drop-shadow-[0_4px_24px_rgba(0,0,0,0.35)]"
+                >
+                  {clock.time}
+                </motion.div>
+                <motion.div
+                  custom={8}
+                  variants={slide3ItemVariants}
+                  initial="hidden"
+                  animate="visible"
+                  className="mt-3 sm:mt-4 font-sans text-xs sm:text-sm md:text-[1.15rem] font-bold tracking-[0.12em] text-white uppercase"
+                >
+                  {clock.date || "\u00A0"}
+                </motion.div>
+              </div>
+            </div>
+
+            {/* Subtle Bottom Security Status */}
+            <motion.footer
+              custom={9}
+              variants={slide3ItemVariants}
+              initial="hidden"
+              animate="visible"
+              className="flex w-full items-center justify-center gap-2 text-[10px] sm:text-[11px] font-sans tracking-[0.2em] text-white/35 uppercase"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-white/40" />
+              <span>SECURED SESSION · WIB</span>
+            </motion.footer>
+          </motion.section>
+        )}
+      </AnimatePresence>
+    </motion.main>
+  );
+}

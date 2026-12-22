@@ -198,6 +198,20 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
           return;
         }
 
+        const errData = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+
+        if (res.status >= 500 || errData.error === "SERVER_MISCONFIGURED") {
+          setErrorMessage("ENV BELUM DIKONFIGURASI");
+          setShakeKey((k) => k + 1);
+          setTimeout(() => {
+            setPin("");
+            hiddenInputRef.current?.focus({ preventScroll: true });
+          }, 480);
+          return;
+        }
+
         setErrorMessage("WRONG PASSWORD");
         setShakeKey((k) => k + 1);
         setTimeout(() => {
@@ -302,7 +316,8 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
   const showWrongPassword =
     errorMessage === "WRONG PASSWORD" ||
     errorMessage === "CONNECTION ERROR" ||
-    errorMessage === "TOO_MANY_ATTEMPTS";
+    errorMessage === "TOO_MANY_ATTEMPTS" ||
+    errorMessage === "ENV BELUM DIKONFIGURASI";
 
   const promptText =
     errorMessage === "TOO_MANY_ATTEMPTS"

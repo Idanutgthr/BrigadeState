@@ -309,32 +309,35 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
       transition={{ duration: 1.1, ease: EASE_ELEGANT }}
       className="relative min-h-screen w-full overflow-hidden bg-black text-white select-none"
     >
-      {/* Ambient Background Wave matching the PDF aesthetic */}
+      {/* Ambient Horizontal YouTube Video Background (80% opacity) */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-hidden"
+        className="pointer-events-none fixed inset-0 overflow-hidden bg-black"
       >
         <motion.div
-          initial={{ opacity: 0, scale: 0.96 }}
-          animate={{ opacity: 1, scale: 1 }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 0.8 }}
           transition={{ duration: 1.6, ease: EASE_ELEGANT }}
-          className="relative w-[105vw] max-w-[1680px] aspect-[16/7]"
+          className="absolute inset-0 overflow-hidden"
         >
-          <Image
-            src="/images/bg-wave.png"
-            alt=""
-            fill
-            priority
-            sizes="100vw"
-            className="object-contain opacity-65 brightness-[0.42] contrast-[1.45] saturate-[1.35]"
+          <iframe
+            src="https://www.youtube-nocookie.com/embed/sqwqBO-ZoIk?autoplay=1&mute=1&loop=1&playlist=sqwqBO-ZoIk&controls=0&rel=0&modestbranding=1&playsinline=1&iv_load_policy=3&disablekb=1&fs=0"
+            title="Brigade State Background Video"
+            allow="autoplay; encrypted-media; picture-in-picture"
+            tabIndex={-1}
+            className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rotate-90 scale-[1.06] border-0"
+            style={{
+              width: "max(100vh, calc(100vw * 9 / 16))",
+              height: "max(100vw, calc(100vh * 16 / 9))",
+            }}
           />
         </motion.div>
-        {/* Subtle dark vignette for depth */}
+        {/* Subtle dark vignette for text readability */}
         <div
           className="absolute inset-0"
           style={{
             background:
-              "radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 35%, rgba(0,0,0,0.72) 100%)",
+              "radial-gradient(circle at 50% 50%, rgba(0,0,0,0.18) 25%, rgba(0,0,0,0.72) 100%)",
           }}
         />
       </div>

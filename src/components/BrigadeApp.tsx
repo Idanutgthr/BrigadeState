@@ -1,8 +1,15 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { AnimatePresence, motion, type Variants } from "framer-motion";
-import { Lock, ArrowUpRight, ShieldCheck, Loader2 } from "lucide-react";
+import {
+  Lock,
+  ArrowUpRight,
+  ShieldCheck,
+  Loader2,
+  MessageCircle,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -45,8 +52,8 @@ const INDONESIAN_MONTHS = [
   "DESEMBER",
 ];
 
-const APP_SLOTS = [
-  { id: "slot-1", label: "APK ICON" },
+const APP_SLOTS: Array<{ id: string; label: string; href?: string }> = [
+  { id: "slot-1", label: "WhatsApp", href: "/whatsapp" },
   { id: "slot-2", label: "APK ICON" },
   { id: "slot-3", label: "APK ICON" },
   { id: "slot-4", label: "APK ICON" },
@@ -587,24 +594,50 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
             <div className="mx-auto my-auto flex w-full max-w-[1220px] flex-col-reverse items-center justify-between gap-12 py-10 lg:flex-row lg:gap-16">
               {/* Left: 2x3 APK Icon Grid */}
               <div className="grid grid-cols-3 gap-4 sm:gap-7 md:gap-9 lg:gap-10">
-                {APP_SLOTS.map((slot, idx) => (
-                  <motion.button
-                    key={slot.id}
-                    type="button"
-                    custom={1 + idx}
-                    variants={slide3ItemVariants}
-                    initial="hidden"
-                    animate="visible"
-                    whileHover={{ y: -6, scale: 1.03 }}
-                    whileTap={{ scale: 0.97 }}
-                    className="group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-[#c7c7c7]/95 text-black shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-sm transition-shadow duration-300 hover:bg-white hover:shadow-[0_18px_48px_rgba(255,255,255,0.14)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
-                  >
-                    <span className="font-sans text-[11px] sm:text-xs font-medium tracking-[0.06em] text-black/85">
-                      {slot.label}
-                    </span>
-                    <ArrowUpRight className="mt-1 h-3.5 w-3.5 text-black/0 transition-all duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-black/60" />
-                  </motion.button>
-                ))}
+                {APP_SLOTS.map((slot, idx) => {
+                  const isWhatsApp = slot.id === "slot-1";
+                  const tileClass = isWhatsApp
+                    ? "group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-gradient-to-br from-[#25D366] to-[#128C7E] text-white shadow-[0_12px_36px_rgba(37,211,102,0.28)] backdrop-blur-sm transition-shadow duration-300 hover:shadow-[0_18px_48px_rgba(37,211,102,0.42)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                    : "group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-[#c7c7c7]/95 text-black shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-sm transition-shadow duration-300 hover:bg-white hover:shadow-[0_18px_48px_rgba(255,255,255,0.14)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80";
+
+                  const inner = isWhatsApp ? (
+                    <>
+                      <MessageCircle className="h-9 w-9 sm:h-10 sm:w-10 md:h-11 md:w-11 fill-white/15 stroke-[1.9] transition-transform duration-300 group-hover:scale-105" />
+                      <span className="mt-1.5 font-sans text-[11px] sm:text-xs font-semibold tracking-[0.04em] text-white">
+                        {slot.label}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-sans text-[11px] sm:text-xs font-medium tracking-[0.06em] text-black/85">
+                        {slot.label}
+                      </span>
+                      <ArrowUpRight className="mt-1 h-3.5 w-3.5 text-black/0 transition-all duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-black/60" />
+                    </>
+                  );
+
+                  return (
+                    <motion.div
+                      key={slot.id}
+                      custom={1 + idx}
+                      variants={slide3ItemVariants}
+                      initial="hidden"
+                      animate="visible"
+                      whileHover={{ y: -6, scale: 1.03 }}
+                      whileTap={{ scale: 0.97 }}
+                    >
+                      {slot.href ? (
+                        <Link href={slot.href} className={tileClass}>
+                          {inner}
+                        </Link>
+                      ) : (
+                        <button type="button" className={tileClass}>
+                          {inner}
+                        </button>
+                      )}
+                    </motion.div>
+                  );
+                })}
               </div>
 
               {/* Right: Live Clock & Indonesian Date */}

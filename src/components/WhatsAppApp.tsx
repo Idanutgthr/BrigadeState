@@ -173,7 +173,12 @@ function MessageTick({ ack, pending }: { ack?: number; pending?: boolean }) {
   return <Check className="h-3.5 w-3.5 text-[#8696a0]" />;
 }
 
-export function WhatsAppApp() {
+export interface WhatsAppAppProps {
+  embedded?: boolean;
+  onBack?: () => void;
+}
+
+export function WhatsAppApp({ embedded = false, onBack }: WhatsAppAppProps) {
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [configured, setConfigured] = useState(false);
   const [reachable, setReachable] = useState(false);
@@ -488,7 +493,12 @@ export function WhatsAppApp() {
   }, [messages]);
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#111b21] text-[#e9edef] font-sans">
+    <div
+      className={[
+        "flex w-full overflow-hidden bg-[#111b21] text-[#e9edef] font-sans",
+        embedded ? "h-full" : "h-screen",
+      ].join(" ")}
+    >
       {/* LEFT SIDEBAR (Chat List) */}
       <aside
         className={[
@@ -499,13 +509,15 @@ export function WhatsAppApp() {
         {/* Sidebar Top Header */}
         <header className="flex h-[60px] items-center justify-between bg-[#202c33] px-3.5 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <Link
-              href="/"
-              title="Kembali ke Brigade State"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-[#aebac1] transition hover:bg-white/10 hover:text-white"
-            >
-              <ArrowLeft className="h-5 w-5" />
-            </Link>
+            {!embedded && (
+              <Link
+                href="/"
+                title="Kembali ke Brigade State"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#aebac1] transition hover:bg-white/10 hover:text-white"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </Link>
+            )}
             <div className="relative flex h-9 w-9 items-center justify-center rounded-full bg-[#00a884]/20 text-[#00a884] font-semibold text-xs">
               WA
               <span
@@ -819,12 +831,22 @@ export function WhatsAppApp() {
                   <RefreshCw className="h-3.5 w-3.5" />
                   Cek Koneksi Lagi
                 </button>
-                <Link
-                  href="/"
-                  className="inline-flex items-center gap-2 rounded-lg border border-[#3b4a54] px-4 py-2 text-xs font-medium text-[#e9edef] transition hover:bg-white/5"
-                >
-                  Kembali ke Brigade State
-                </Link>
+                {onBack ? (
+                  <button
+                    type="button"
+                    onClick={onBack}
+                    className="inline-flex items-center gap-2 rounded-lg border border-[#3b4a54] px-4 py-2 text-xs font-medium text-[#e9edef] transition hover:bg-white/5 cursor-pointer"
+                  >
+                    Kembali ke Beranda
+                  </button>
+                ) : (
+                  <Link
+                    href="/"
+                    className="inline-flex items-center gap-2 rounded-lg border border-[#3b4a54] px-4 py-2 text-xs font-medium text-[#e9edef] transition hover:bg-white/5"
+                  >
+                    Kembali ke Brigade State
+                  </Link>
+                )}
               </div>
             </div>
           </div>

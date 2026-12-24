@@ -3,16 +3,22 @@
 import {
   ArrowLeft,
   CheckCheck,
+  Download,
+  FileText,
   Film,
   ImageIcon,
+  KeyRound,
   Loader2,
+  Lock,
   LogOut,
   MessageCircle,
+  MessageSquarePlus,
   Paperclip,
   Search,
   Send,
+  ShieldCheck,
   Smile,
-  User,
+  UserPlus,
   X,
 } from "lucide-react";
 import {
@@ -26,36 +32,46 @@ import {
   type KeyboardEvent,
 } from "react";
 
-type Username = "wildan" | "betha";
-
-interface AccountInfo {
-  username: Username;
+interface PublicUser {
+  username: string;
   displayName: string;
   bio: string;
   avatarColor: string;
   initials: string;
+  createdAt: number;
 }
+
+type MediaCategory = "image" | "video" | "file";
 
 interface ChatMessage {
   id: string;
-  from: Username;
-  to: Username;
+  from: string;
+  to: string;
   text: string;
   timestamp: number;
   read: boolean;
+  encrypted?: boolean;
   mediaId?: string;
-  mediaType?: "image" | "video";
+  mediaType?: MediaCategory;
   mediaMime?: string;
   mediaName?: string;
   mediaSize?: number;
-  pending?: boolean;
+}
+
+interface ThreadSummary {
+  peer: PublicUser;
+  lastMessage: string;
+  lastMediaType?: MediaCategory;
+  lastFromMe: boolean;
+  lastRead: boolean;
+  lastTimestamp: number;
+  unreadCount: number;
 }
 
 interface SecondChatAppProps {
   embedded?: boolean;
 }
 
-const STORAGE_KEY = "brigade_secondchat_user";
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MB
 const QUICK_EMOJIS = [
   "👍", "🙏", "😊", "😂", "❤️", "🔥", "👌", "✅", "🎉", "😎", "🫡", "🤝",
@@ -109,30 +125,115 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function PinDotsInput({
+  value,
+  onChange,
+  disabled,
+  error,
+  autoFocus = true,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  disabled?: boolean;
+  error?: boolean;
+  autoFocus?: boolean;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (autoFocus) {
+      const t = setTimeout(() => inputRef.current?.focus(), 80);
+      return () => clearTimeout(t);
+    }
+  }, [autoFocus]);
+
+  return (
+    <div
+      onClick={() => inputRef.current?.focus()}
+      className="relative flex justify-center gap-2 sm:gap-2.5 cursor-text"
+    >
+      <input
+        ref={inputRef}
+        type="password"
+        inputMode="numeric"
+        maxLength={6}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
+        aria-label="Masukkan 6 digit PIN"
+        className="sr-only"
+      />
+      {Array.from({ length: 6 }).map((_, idx) => {
+        const filled = idx < value.length;
+        const active = idx === value.length && !disabled;
+        return (
+          <div
+            key={idx}
+            className={[
+              "flex h-12 w-10 sm:h-14 sm:w-12 items-center justify-center rounded-xl border transition-all",
+              error
+                ? "border-red-400/70 bg-red-500/15"
+                : active
+                ? "border-[#00a884] bg-[#2a3942] shadow-[0_0_0_2px_rgba(0,168,132,0.2)]"
+                : "border-[#2a3942] bg-[#182229]",
+            ].join(" ")}
+          >
+            {filled && (
+              <span className="h-3 w-3 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.6)]" />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
-  const [currentUser, setCurrentUser] = useState<Username | null>(null);
-  const [loginInput, setLoginInput] = useState("");
+  const [initializing, setInitializing] = useState(true);
+  const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
+  const [directory, setDirectory] = useState<PublicUser[]>([]);
+
+  // Login screen state
+  const [loginSearch, setLoginSearch] = useState("");
+  const [selectedLoginUser, setSelectedLoginUser] = useState<PublicUser | null>(
+    null
+  );
+  const [loginPin, setLoginPin] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  const [me, setMe] = useState<AccountInfo | null>(null);
-  const [peer, setPeer] = useState<AccountInfo | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [unreadFromPeer, setUnreadFromPeer] = useState(0);
-  const [chatOpen, setChatOpen] = useState(true);
-  const [loading, setLoading] = useState(false);
+  // Add User Modal (Admin PIN -> New User Form)
+  const [showAddUser, setShowAddUser] = useState(false);
+  const [addStep, setAddStep] = useState<"admin-pin" | "form">("admin-pin");
+  const [adminPin, setAdminPin] = useState("");
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [addBusy, setAddBusy] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [addSuccess, setAddSuccess] = useState<string | null>(null);
+  const [newDisplayName, setNewDisplayName] = useState("");
+  const [newUsername, setNewUsername] = useState("");
+  const [newBio, setNewBio] = useState("");
+  const [newUserPin, setNewUserPin] = useState("");
 
-  const [searchQuery, setSearchQuery] = useState("");
+  // Authenticated Chat State
+  const [threads, setThreads] = useState<ThreadSummary[]>([]);
+  const [activePeer, setActivePeer] = useState<PublicUser | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sidebarSearch, setSidebarSearch] = useState("");
+  const [showNewChatPicker, setShowNewChatPicker] = useState(false);
+
   const [draft, setDraft] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
   const [sending, setSending] = useState(false);
   const [errorToast, setErrorToast] = useState<string | null>(null);
 
-  // Selected media before send
+  // Media attachment state
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(null);
-  const [pendingMediaType, setPendingMediaType] = useState<"image" | "video" | null>(null);
-
-  // Full-screen image lightbox
+  const [pendingMediaType, setPendingMediaType] = useState<MediaCategory | null>(
+    null
+  );
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -140,66 +241,90 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const prevMsgCountRef = useRef(0);
 
-  // Restore saved SecondChat username
-  useEffect(() => {
+  const fetchUsers = useCallback(async () => {
     try {
-      const saved = window.localStorage.getItem(STORAGE_KEY)?.trim().toLowerCase();
-      if (saved === "wildan" || saved === "betha") {
-        setCurrentUser(saved);
+      const res = await fetch("/api/secondchat/users", { cache: "no-store" });
+      if (res.status === 401) {
+        window.location.href = "/";
+        return;
+      }
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.users)) {
+        setDirectory(data.users);
       }
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, []);
 
-  // Clean up object URLs on unmount/change
+  // Bootstrap session + user directory
+  useEffect(() => {
+    const boot = async () => {
+      try {
+        const [authRes] = await Promise.all([
+          fetch("/api/secondchat/auth", { cache: "no-store" }),
+          fetchUsers(),
+        ]);
+        if (authRes.status === 401) {
+          window.location.href = "/";
+          return;
+        }
+        const authData = await authRes.json();
+        if (authData.ok && authData.user) {
+          setCurrentUser(authData.user);
+        }
+      } finally {
+        setInitializing(false);
+      }
+    };
+    void boot();
+  }, [fetchUsers]);
+
+  // Clean up object URLs
   useEffect(() => {
     return () => {
-      if (pendingPreviewUrl) {
-        URL.revokeObjectURL(pendingPreviewUrl);
-      }
+      if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
     };
   }, [pendingPreviewUrl]);
 
-  const fetchConversation = useCallback(
-    async (username: Username, markRead: boolean, showSpinner = false) => {
-      if (showSpinner) setLoading(true);
+  const fetchChatState = useCallback(
+    async (peerUsername: string | null, markRead: boolean, showSpinner = false) => {
+      if (showSpinner && peerUsername) setLoadingMessages(true);
       try {
-        const res = await fetch(
-          `/api/secondchat/messages?username=${encodeURIComponent(username)}&markRead=${markRead ? "1" : "0"}`,
-          { cache: "no-store" }
-        );
+        const url = peerUsername
+          ? `/api/secondchat/messages?peer=${encodeURIComponent(peerUsername)}&markRead=${markRead ? "1" : "0"}`
+          : "/api/secondchat/messages";
+        const res = await fetch(url, { cache: "no-store" });
         if (res.status === 401) {
-          window.location.href = "/";
+          setCurrentUser(null);
           return;
         }
         if (!res.ok) return;
         const data = await res.json();
         if (data.ok) {
-          setMe(data.me ?? null);
-          setPeer(data.peer ?? null);
-          setMessages(Array.isArray(data.messages) ? data.messages : []);
-          setUnreadFromPeer(Number(data.unreadFromPeer ?? 0));
+          setThreads(Array.isArray(data.threads) ? data.threads : []);
+          if (peerUsername) {
+            setMessages(Array.isArray(data.messages) ? data.messages : []);
+            if (data.peer) setActivePeer(data.peer);
+          }
         }
-      } catch {
-        // silent poll retry
       } finally {
-        if (showSpinner) setLoading(false);
+        if (showSpinner && peerUsername) setLoadingMessages(false);
       }
     },
     []
   );
 
+  // Poll threads & active conversation when logged in
   useEffect(() => {
     if (!currentUser) return;
-    void fetchConversation(currentUser, chatOpen, true);
+    void fetchChatState(activePeer?.username ?? null, Boolean(activePeer), Boolean(activePeer));
     const timer = setInterval(() => {
-      void fetchConversation(currentUser, chatOpen, false);
+      void fetchChatState(activePeer?.username ?? null, Boolean(activePeer), false);
     }, 2000);
     return () => clearInterval(timer);
-  }, [chatOpen, currentUser, fetchConversation]);
+  }, [activePeer?.username, currentUser, fetchChatState]);
 
-  // Auto-scroll when new message arrives
   useEffect(() => {
     if (messages.length !== prevMsgCountRef.current) {
       prevMsgCountRef.current = messages.length;
@@ -207,88 +332,199 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     }
   }, [messages.length]);
 
-  const handleLoginSubmit = (e: FormEvent) => {
+  const submitUserPin = useCallback(
+    async (candidatePin: string) => {
+      if (!selectedLoginUser || loginBusy || candidatePin.length !== 6) return;
+      setLoginBusy(true);
+      setLoginError(null);
+      try {
+        const res = await fetch("/api/secondchat/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: selectedLoginUser.username,
+            pin: candidatePin,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setLoginError(data.error ?? "PIN salah.");
+          setTimeout(() => setLoginPin(""), 350);
+          return;
+        }
+        setCurrentUser(data.user);
+        setSelectedLoginUser(null);
+        setLoginPin("");
+        setActivePeer(null);
+        setMessages([]);
+        setShowNewChatPicker(false);
+        await fetchUsers();
+      } catch {
+        setLoginError("Koneksi terputus. Coba lagi.");
+      } finally {
+        setLoginBusy(false);
+      }
+    },
+    [fetchUsers, loginBusy, selectedLoginUser]
+  );
+
+  const handleLoginPinChange = (next: string) => {
+    setLoginPin(next);
+    if (loginError) setLoginError(null);
+    if (next.length === 6) {
+      void submitUserPin(next);
+    }
+  };
+
+  const verifyAdminPin = useCallback(
+    async (candidateAdminPin: string) => {
+      if (addBusy || candidateAdminPin.length !== 6) return;
+      setAddBusy(true);
+      setAddError(null);
+      try {
+        const res = await fetch("/api/secondchat/users", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify-admin",
+            adminPin: candidateAdminPin,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setAddError(data.error ?? "PIN Admin Brigade State salah.");
+          setTimeout(() => setAdminPin(""), 350);
+          return;
+        }
+        setAdminToken(data.adminToken);
+        setAdminPin("");
+        setAddStep("form");
+      } catch {
+        setAddError("Gagal memverifikasi PIN admin.");
+      } finally {
+        setAddBusy(false);
+      }
+    },
+    [addBusy]
+  );
+
+  const handleAdminPinChange = (next: string) => {
+    setAdminPin(next);
+    if (addError) setAddError(null);
+    if (next.length === 6) {
+      void verifyAdminPin(next);
+    }
+  };
+
+  const handleCreateUserSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const cleaned = loginInput.trim().toLowerCase();
-    if (cleaned !== "wildan" && cleaned !== "betha") {
-      setLoginError("Username tidak ditemukan. Gunakan: wildan atau betha.");
+    if (!adminToken || addBusy) return;
+    if (!/^\d{6}$/.test(newUserPin)) {
+      setAddError("PIN user wajib tepat 6 digit angka.");
       return;
     }
-    setLoginError(null);
-    setCurrentUser(cleaned);
-    setChatOpen(true);
+    setAddBusy(true);
+    setAddError(null);
     try {
-      window.localStorage.setItem(STORAGE_KEY, cleaned);
+      const res = await fetch("/api/secondchat/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create",
+          adminToken,
+          displayName: newDisplayName,
+          username: newUsername,
+          bio: newBio,
+          pin: newUserPin,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setAddError(data.error ?? "Gagal menambahkan user.");
+        return;
+      }
+      setAddSuccess(`Akun @${data.user.username} berhasil ditambahkan!`);
+      setNewDisplayName("");
+      setNewUsername("");
+      setNewBio("");
+      setNewUserPin("");
+      setAdminToken(null);
+      await fetchUsers();
+      setTimeout(() => {
+        setShowAddUser(false);
+        setAddStep("admin-pin");
+        setAddSuccess(null);
+      }, 1200);
     } catch {
-      // ignore
+      setAddError("Terjadi kesalahan saat menyimpan user baru.");
+    } finally {
+      setAddBusy(false);
     }
   };
 
-  const quickLogin = (username: Username) => {
-    setLoginInput(username);
-    setLoginError(null);
-    setCurrentUser(username);
-    setChatOpen(true);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, username);
-    } catch {
-      // ignore
-    }
+  const closeAddUserModal = () => {
+    setShowAddUser(false);
+    setAddStep("admin-pin");
+    setAdminPin("");
+    setAdminToken(null);
+    setAddError(null);
+    setAddSuccess(null);
+    setNewDisplayName("");
+    setNewUsername("");
+    setNewBio("");
+    setNewUserPin("");
   };
 
-  const handleSwitchAccount = () => {
-    setCurrentUser(null);
-    setMessages([]);
-    setMe(null);
-    setPeer(null);
-    clearPendingFile();
+  const handleLogoutSecondChat = async () => {
     try {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // ignore
+      await fetch("/api/secondchat/auth", { method: "DELETE" });
+    } finally {
+      setCurrentUser(null);
+      setActivePeer(null);
+      setMessages([]);
+      setThreads([]);
+      setSidebarSearch("");
+      setShowNewChatPicker(false);
+      clearPendingFile();
+      void fetchUsers();
     }
   };
 
   const clearPendingFile = () => {
-    if (pendingPreviewUrl) {
-      URL.revokeObjectURL(pendingPreviewUrl);
-    }
+    if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
     setPendingFile(null);
     setPendingPreviewUrl(null);
     setPendingMediaType(null);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
     if (file.size > MAX_UPLOAD_BYTES) {
-      setErrorToast("Ukuran maksimal file 4 MB agar aman dikirim di Vercel.");
+      setErrorToast("Ukuran maksimal file 4 MB.");
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
-    const isImage = file.type.startsWith("image/");
-    const isVideo = file.type.startsWith("video/");
-    if (!isImage && !isVideo) {
-      setErrorToast("Pilih file gambar (JPG/PNG/WEBP/GIF) atau video (MP4/WEBM/MOV).");
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
-    }
+    let category: MediaCategory = "file";
+    if (file.type.startsWith("image/")) category = "image";
+    else if (file.type.startsWith("video/")) category = "video";
 
     if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
     setErrorToast(null);
     setPendingFile(file);
-    setPendingMediaType(isImage ? "image" : "video");
-    setPendingPreviewUrl(URL.createObjectURL(file));
+    setPendingMediaType(category);
+    setPendingPreviewUrl(
+      category === "image" || category === "video"
+        ? URL.createObjectURL(file)
+        : null
+    );
     composerRef.current?.focus();
   };
 
   const handleSend = async () => {
-    if (!currentUser || sending) return;
+    if (!currentUser || !activePeer || sending) return;
     const text = draft.trim();
     if (!text && !pendingFile) return;
 
@@ -301,7 +537,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
 
       if (pendingFile) {
         const formData = new FormData();
-        formData.append("username", currentUser);
+        formData.append("to", activePeer.username);
         formData.append("file", pendingFile);
 
         const uploadRes = await fetch("/api/secondchat/upload", {
@@ -310,7 +546,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         });
         const uploadData = await uploadRes.json();
         if (!uploadRes.ok || !uploadData.ok) {
-          setErrorToast(uploadData.error ?? "Gagal mengunggah media.");
+          setErrorToast(uploadData.error ?? "Gagal mengenkripsi & mengunggah file.");
           setSending(false);
           return;
         }
@@ -321,20 +557,21 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          username: currentUser,
+          to: activePeer.username,
           text,
           mediaId,
         }),
       });
       const sendData = await sendRes.json();
       if (!sendRes.ok || !sendData.ok) {
-        setErrorToast(sendData.error ?? "Gagal mengirim pesan.");
+        setErrorToast(sendData.error ?? "Gagal mengirim pesan terenkripsi.");
         return;
       }
 
       setDraft("");
       clearPendingFile();
       setMessages((prev) => [...prev, sendData.message]);
+      void fetchChatState(activePeer.username, true, false);
       composerRef.current?.focus();
     } catch {
       setErrorToast("Koneksi terputus saat mengirim pesan.");
@@ -343,26 +580,47 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     }
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
     }
   };
 
-  const lastMessage = messages[messages.length - 1];
-  const lastPreview = lastMessage
-    ? lastMessage.mediaType === "image"
-      ? `Foto${lastMessage.text ? `: ${lastMessage.text}` : ""}`
-      : lastMessage.mediaType === "video"
-      ? `Video${lastMessage.text ? `: ${lastMessage.text}` : ""}`
-      : lastMessage.text
-    : "Belum ada pesan";
+  const filteredLoginUsers = useMemo(() => {
+    const q = loginSearch.trim().toLowerCase();
+    return directory.filter((u) => {
+      if (!q) return true;
+      return (
+        u.username.toLowerCase().includes(q) ||
+        u.displayName.toLowerCase().includes(q)
+      );
+    });
+  }, [directory, loginSearch]);
 
-  const peerMatchesSearch =
-    !searchQuery.trim() ||
-    (peer?.displayName ?? "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-    lastPreview.toLowerCase().includes(searchQuery.toLowerCase());
+  const otherUsers = useMemo(() => {
+    if (!currentUser) return [];
+    const q = sidebarSearch.trim().toLowerCase();
+    return directory.filter((u) => {
+      if (u.username === currentUser.username) return false;
+      if (!q) return true;
+      return (
+        u.username.toLowerCase().includes(q) ||
+        u.displayName.toLowerCase().includes(q)
+      );
+    });
+  }, [currentUser, directory, sidebarSearch]);
+
+  const filteredThreads = useMemo(() => {
+    const q = sidebarSearch.trim().toLowerCase();
+    if (!q) return threads;
+    return threads.filter(
+      (t) =>
+        t.peer.displayName.toLowerCase().includes(q) ||
+        t.peer.username.toLowerCase().includes(q) ||
+        t.lastMessage.toLowerCase().includes(q)
+    );
+  }, [sidebarSearch, threads]);
 
   const messagesWithDividers = useMemo(() => {
     const items: Array<
@@ -381,16 +639,25 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     return items;
   }, [messages]);
 
-  // USERNAME LOGIN SCREEN
+  if (initializing) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-[#0b141a] text-[#8696a0]">
+        <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#00a884]" />
+        <span className="text-sm">Memuat SecondChat...</span>
+      </div>
+    );
+  }
+
+  /* ========================== LOGIN SCREEN (MULTI-USER + SEARCH + PIN + ADD USER) ========================== */
   if (!currentUser) {
     return (
       <div
         className={[
-          "relative flex w-full items-center justify-center overflow-hidden bg-[#0b141a] text-[#e9edef] font-sans p-6",
+          "relative flex w-full items-center justify-center overflow-hidden bg-[#0b141a] text-[#e9edef] font-sans p-4 sm:p-6",
           embedded ? "h-full" : "h-screen",
         ].join(" ")}
       >
-        {/* Subtle WhatsApp-style dark pattern */}
+        {/* Subtle dark dot pattern */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 opacity-[0.04]"
@@ -402,93 +669,292 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
           }}
         />
 
-        <div className="relative z-10 w-full max-w-md rounded-2xl border border-[#2a3942] bg-[#111b21]/95 p-7 sm:p-8 shadow-2xl">
-          <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#00a884] to-[#005c4b] text-white shadow-lg">
-              <MessageCircle className="h-6 w-6" />
+        <div className="relative z-10 flex w-full max-w-md max-h-[92%] flex-col rounded-2xl border border-[#2a3942] bg-[#111b21]/95 p-6 sm:p-7 shadow-2xl overflow-hidden">
+          {/* Header */}
+          <div className="flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-[#00a884] to-[#005c4b] text-white shadow-lg">
+                <MessageCircle className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-lg font-bold tracking-tight text-white">
+                  SecondChat
+                </h2>
+                <p className="flex items-center gap-1 text-[11px] text-[#00a884]">
+                  <Lock className="h-3 w-3" />
+                  <span>Terenkripsi AES-256-GCM</span>
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-xl font-bold tracking-tight text-white">
-                SecondChat
-              </h2>
-              <p className="text-xs text-[#8696a0]">
-                Masuk dengan username untuk mulai chat
-              </p>
-            </div>
+
+            {!selectedLoginUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddUser(true);
+                  setAddStep("admin-pin");
+                  setAddError(null);
+                  setAddSuccess(null);
+                }}
+                title="Tambah User Baru (Kunci Admin Brigade State)"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#00a884]/40 bg-[#00a884]/10 px-3 py-2 text-xs font-semibold text-[#00a884] transition hover:bg-[#00a884]/20 cursor-pointer"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                <span>Add User</span>
+              </button>
+            )}
           </div>
 
-          <form onSubmit={handleLoginSubmit} className="mt-6 space-y-4">
-            <div>
-              <label
-                htmlFor="secondchat-username"
-                className="mb-1.5 block text-xs font-medium text-[#aebac1]"
-              >
-                Username Akun
-              </label>
-              <div className="flex items-center gap-2.5 rounded-xl border border-[#2a3942] bg-[#202c33] px-3.5 py-2.5 focus-within:border-[#00a884]">
-                <User className="h-4 w-4 text-[#8696a0]" />
+          {/* VIEW A: Search & Pick User */}
+          {!selectedLoginUser ? (
+            <div className="mt-5 flex min-h-0 flex-1 flex-col">
+              <div className="flex items-center gap-2.5 rounded-xl border border-[#2a3942] bg-[#202c33] px-3.5 py-2.5 focus-within:border-[#00a884] shrink-0">
+                <Search className="h-4 w-4 text-[#8696a0]" />
                 <input
-                  id="secondchat-username"
                   type="text"
                   autoComplete="off"
-                  placeholder="Ketik wildan atau betha"
-                  value={loginInput}
-                  onChange={(e) => {
-                    setLoginInput(e.target.value);
-                    if (loginError) setLoginError(null);
-                  }}
+                  value={loginSearch}
+                  onChange={(e) => setLoginSearch(e.target.value)}
+                  placeholder="Cari nama atau @username..."
                   className="w-full bg-transparent text-sm text-white placeholder-[#8696a0] outline-none"
                 />
+                {loginSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setLoginSearch("")}
+                    className="text-[#8696a0] hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
-              {loginError && (
-                <p className="mt-2 text-xs text-red-400">{loginError}</p>
+
+              <div className="mt-3 text-[11px] uppercase tracking-wider text-[#8696a0] shrink-0">
+                Pilih Akun ({filteredLoginUsers.length})
+              </div>
+
+              <div className="mt-2 flex-1 space-y-2 overflow-y-auto pr-1 min-h-[180px] max-h-[320px]">
+                {filteredLoginUsers.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#2a3942] py-10 text-center text-xs text-[#8696a0]">
+                    User tidak ditemukan.
+                  </div>
+                ) : (
+                  filteredLoginUsers.map((user) => (
+                    <button
+                      key={user.username}
+                      type="button"
+                      onClick={() => {
+                        setSelectedLoginUser(user);
+                        setLoginPin("");
+                        setLoginError(null);
+                      }}
+                      className="flex w-full items-center gap-3 rounded-xl border border-[#2a3942] bg-[#202c33]/80 px-3.5 py-3 text-left transition hover:border-[#00a884]/70 hover:bg-[#2a3942] cursor-pointer"
+                    >
+                      <span
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
+                        style={{ backgroundColor: user.avatarColor }}
+                      >
+                        {user.initials}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-semibold text-white">
+                          {user.displayName}
+                        </div>
+                        <div className="truncate text-xs text-[#8696a0]">
+                          @{user.username}
+                        </div>
+                      </div>
+                      <KeyRound className="h-4 w-4 text-[#8696a0]" />
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          ) : (
+            /* VIEW B: Enter 6-Digit User PIN */
+            <div className="mt-6 flex flex-col items-center text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedLoginUser(null);
+                  setLoginPin("");
+                  setLoginError(null);
+                }}
+                className="self-start mb-3 inline-flex items-center gap-1.5 text-xs text-[#8696a0] hover:text-white cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Pilih user lain</span>
+              </button>
+
+              <span
+                className="flex h-16 w-16 items-center justify-center rounded-full text-xl font-bold text-white shadow-lg"
+                style={{ backgroundColor: selectedLoginUser.avatarColor }}
+              >
+                {selectedLoginUser.initials}
+              </span>
+              <h3 className="mt-3 text-lg font-semibold text-white">
+                {selectedLoginUser.displayName}
+              </h3>
+              <p className="text-xs text-[#8696a0]">
+                @{selectedLoginUser.username} · Masukkan 6 digit PIN Anda
+              </p>
+
+              <div className="mt-6 w-full">
+                <PinDotsInput
+                  value={loginPin}
+                  onChange={handleLoginPinChange}
+                  disabled={loginBusy}
+                  error={Boolean(loginError)}
+                />
+              </div>
+
+              <div className="mt-4 min-h-[20px]">
+                {loginBusy ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-[#00a884]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Memverifikasi PIN...
+                  </span>
+                ) : loginError ? (
+                  <p className="text-xs text-red-400">{loginError}</p>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* ADD USER MODAL (Admin PIN -> Form) */}
+        {showAddUser && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-sm rounded-2xl border border-[#2a3942] bg-[#111b21] p-6 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-white">
+                  <ShieldCheck className="h-5 w-5 text-[#00a884]" />
+                  <h3 className="text-base font-semibold">
+                    {addStep === "admin-pin"
+                      ? "Verifikasi Kunci Admin"
+                      : "Tambah User Baru"}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeAddUserModal}
+                  className="text-[#8696a0] hover:text-white cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {addStep === "admin-pin" ? (
+                <div className="mt-5 text-center">
+                  <p className="text-xs leading-relaxed text-[#aebac1]">
+                    Masukkan <strong className="text-white">PIN Brigade State</strong>{" "}
+                    sebagai kunci admin untuk menambah user baru di SecondChat.
+                  </p>
+                  <div className="mt-5">
+                    <PinDotsInput
+                      value={adminPin}
+                      onChange={handleAdminPinChange}
+                      disabled={addBusy}
+                      error={Boolean(addError)}
+                    />
+                  </div>
+                  <div className="mt-4 min-h-[20px]">
+                    {addBusy ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs text-[#00a884]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Memverifikasi admin...
+                      </span>
+                    ) : addError ? (
+                      <p className="text-xs text-red-400">{addError}</p>
+                    ) : null}
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleCreateUserSubmit} className="mt-4 space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#aebac1]">
+                      Nama Tampilan
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Contoh: Bima"
+                      value={newDisplayName}
+                      onChange={(e) => setNewDisplayName(e.target.value)}
+                      className="w-full rounded-lg border border-[#2a3942] bg-[#202c33] px-3 py-2 text-sm text-white placeholder-[#8696a0] outline-none focus:border-[#00a884]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#aebac1]">
+                      Username (huruf kecil, tanpa spasi)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Contoh: bima"
+                      value={newUsername}
+                      onChange={(e) =>
+                        setNewUsername(
+                          e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, "")
+                        )
+                      }
+                      className="w-full rounded-lg border border-[#2a3942] bg-[#202c33] px-3 py-2 text-sm text-white placeholder-[#8696a0] outline-none focus:border-[#00a884]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#aebac1]">
+                      PIN User (6 digit angka)
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      required
+                      maxLength={6}
+                      placeholder="••••••"
+                      value={newUserPin}
+                      onChange={(e) =>
+                        setNewUserPin(e.target.value.replace(/\D/g, "").slice(0, 6))
+                      }
+                      className="w-full rounded-lg border border-[#2a3942] bg-[#202c33] px-3 py-2 text-sm tracking-[0.35em] text-white placeholder-[#8696a0] outline-none focus:border-[#00a884]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[#aebac1]">
+                      Bio (opsional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Brigade State"
+                      value={newBio}
+                      onChange={(e) => setNewBio(e.target.value)}
+                      className="w-full rounded-lg border border-[#2a3942] bg-[#202c33] px-3 py-2 text-sm text-white placeholder-[#8696a0] outline-none focus:border-[#00a884]"
+                    />
+                  </div>
+
+                  {addError && (
+                    <p className="text-xs text-red-400">{addError}</p>
+                  )}
+                  {addSuccess && (
+                    <p className="text-xs text-[#00a884]">{addSuccess}</p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={addBusy}
+                    className="w-full rounded-xl bg-[#00a884] py-2.5 text-sm font-semibold text-[#111b21] transition hover:bg-[#06cf9c] disabled:opacity-50 cursor-pointer"
+                  >
+                    {addBusy ? "Menyimpan..." : "Simpan User Baru"}
+                  </button>
+                </form>
               )}
             </div>
-
-            <button
-              type="submit"
-              className="w-full rounded-xl bg-[#00a884] py-2.5 text-sm font-semibold text-[#111b21] transition hover:bg-[#06cf9c] cursor-pointer"
-            >
-              Masuk ke SecondChat
-            </button>
-          </form>
-
-          <div className="mt-6 border-t border-[#2a3942] pt-5">
-            <p className="mb-2.5 text-[11px] uppercase tracking-wider text-[#8696a0]">
-              Pilih Cepat Akun Tersedia
-            </p>
-            <div className="grid grid-cols-2 gap-2.5">
-              {(["wildan", "betha"] as const).map((u) => (
-                <button
-                  key={u}
-                  type="button"
-                  onClick={() => quickLogin(u)}
-                  className="flex items-center gap-2.5 rounded-xl border border-[#2a3942] bg-[#202c33] px-3.5 py-2.5 text-left transition hover:border-[#00a884]/70 hover:bg-[#2a3942] cursor-pointer"
-                >
-                  <span
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
-                    style={{
-                      backgroundColor: u === "wildan" ? "#00a884" : "#e17076",
-                    }}
-                  >
-                    {u[0].toUpperCase()}
-                  </span>
-                  <div>
-                    <div className="text-sm font-semibold text-white capitalize">
-                      {u}
-                    </div>
-                    <div className="text-[10px] text-[#8696a0]">@{u}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
           </div>
-        </div>
+        )}
       </div>
     );
   }
 
-  // MAIN WHATSAPP-LIKE SECONDCHAT UI
+  /* ========================== MAIN WHATSAPP-STYLE SECONDCHAT ========================== */
   return (
     <div
       className={[
@@ -496,142 +962,242 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         embedded ? "h-full" : "h-screen",
       ].join(" ")}
     >
-      {/* LEFT SIDEBAR */}
+      {/* LEFT SIDEBAR: Chat History + New Chat Picker */}
       <aside
         className={[
-          "flex h-full w-full flex-col border-r border-[#2a3942] bg-[#111b21] md:w-[320px] lg:w-[360px] shrink-0",
-          chatOpen ? "hidden md:flex" : "flex",
+          "flex h-full w-full flex-col border-r border-[#2a3942] bg-[#111b21] md:w-[330px] lg:w-[370px] shrink-0",
+          activePeer ? "hidden md:flex" : "flex",
         ].join(" ")}
       >
-        <header className="flex h-[58px] items-center justify-between bg-[#202c33] px-4 shrink-0">
+        <header className="flex h-[58px] items-center justify-between bg-[#202c33] px-3.5 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
-              style={{ backgroundColor: me?.avatarColor ?? "#00a884" }}
+              style={{ backgroundColor: currentUser.avatarColor }}
             >
-              {me?.initials ?? currentUser[0].toUpperCase()}
+              {currentUser.initials}
             </div>
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold text-white">
-                SecondChat
+                {currentUser.displayName}
               </div>
               <div className="truncate text-[11px] text-[#00a884]">
-                Login sebagai @{currentUser}
+                @{currentUser.username}
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSwitchAccount}
-            title="Ganti akun / Keluar"
-            className="inline-flex items-center gap-1.5 rounded-full bg-white/5 px-2.5 py-1.5 text-[11px] font-medium text-[#aebac1] transition hover:bg-white/10 hover:text-white cursor-pointer"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Ganti</span>
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setShowNewChatPicker((v) => !v)}
+              title="Mulai Chat Baru"
+              className={[
+                "flex h-9 w-9 items-center justify-center rounded-full transition cursor-pointer",
+                showNewChatPicker
+                  ? "bg-[#00a884] text-[#111b21]"
+                  : "text-[#aebac1] hover:bg-white/10 hover:text-white",
+              ].join(" ")}
+            >
+              <MessageSquarePlus className="h-[19px] w-[19px]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogoutSecondChat()}
+              title="Keluar / Ganti Akun"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-[#aebac1] transition hover:bg-white/10 hover:text-white cursor-pointer"
+            >
+              <LogOut className="h-[17px] w-[17px]" />
+            </button>
+          </div>
         </header>
 
-        {/* Search */}
+        {/* Search Bar */}
         <div className="px-3 py-2.5 border-b border-[#202c33]">
           <div className="flex items-center gap-2.5 rounded-lg bg-[#202c33] px-3 py-1.5">
             <Search className="h-4 w-4 text-[#8696a0]" />
             <input
               type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari obrolan"
+              value={sidebarSearch}
+              onChange={(e) => setSidebarSearch(e.target.value)}
+              placeholder={
+                showNewChatPicker
+                  ? "Cari teman untuk mulai chat..."
+                  : "Cari obrolan atau user"
+              }
               className="w-full bg-transparent text-sm text-[#e9edef] placeholder-[#8696a0] outline-none"
             />
-          </div>
-          <div className="mt-2 flex items-center gap-1.5">
-            <span className="rounded-full bg-[#0a332c] px-3 py-1 text-xs font-medium text-[#00a884]">
-              Semua
-            </span>
-            {unreadFromPeer > 0 && (
-              <span className="rounded-full bg-[#202c33] px-3 py-1 text-xs font-medium text-[#aebac1]">
-                Belum dibaca {unreadFromPeer}
-              </span>
+            {sidebarSearch && (
+              <button
+                type="button"
+                onClick={() => setSidebarSearch("")}
+                className="text-[#8696a0] hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             )}
           </div>
         </div>
 
-        {/* Contact List */}
+        {/* List: either New Chat Picker OR Chat History */}
         <div className="flex-1 overflow-y-auto">
-          {peer && peerMatchesSearch && (
-            <button
-              type="button"
-              onClick={() => {
-                setChatOpen(true);
-                setUnreadFromPeer(0);
-              }}
-              className={[
-                "flex w-full items-center gap-3 px-3.5 py-3 text-left transition border-b border-[#202c33]/70 cursor-pointer",
-                chatOpen ? "bg-[#2a3942]" : "hover:bg-[#202c33]/80",
-              ].join(" ")}
-            >
-              <div className="relative shrink-0">
-                <div
-                  className="flex h-12 w-12 items-center justify-center rounded-full text-base font-bold text-white"
-                  style={{ backgroundColor: peer.avatarColor }}
-                >
-                  {peer.initials}
-                </div>
-                <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#111b21] bg-[#00a884]" />
-              </div>
-
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[15px] font-medium text-[#e9edef]">
-                    {peer.displayName}
-                  </span>
-                  <span
-                    className={[
-                      "shrink-0 text-[11px]",
-                      unreadFromPeer > 0 ? "text-[#00a884]" : "text-[#8696a0]",
-                    ].join(" ")}
+          {showNewChatPicker || sidebarSearch.trim().length > 0 ? (
+            <div>
+              <div className="flex items-center justify-between px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[#00a884]">
+                <span>Pilih User untuk Chat</span>
+                {showNewChatPicker && (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewChatPicker(false)}
+                    className="text-[#8696a0] hover:text-white cursor-pointer"
                   >
-                    {lastMessage ? formatTimeWib(lastMessage.timestamp) : ""}
-                  </span>
-                </div>
-                <div className="mt-0.5 flex items-center justify-between gap-2">
-                  <p className="flex items-center gap-1 truncate text-[13px] text-[#8696a0]">
-                    {lastMessage?.from === currentUser && (
-                      <CheckCheck
-                        className={[
-                          "h-3.5 w-3.5 shrink-0",
-                          lastMessage.read ? "text-[#53bdeb]" : "text-[#8696a0]",
-                        ].join(" ")}
-                      />
-                    )}
-                    {lastMessage?.mediaType === "image" && (
-                      <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    {lastMessage?.mediaType === "video" && (
-                      <Film className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <span className="truncate">{lastPreview}</span>
-                  </p>
-                  {unreadFromPeer > 0 && (
-                    <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#00a884] px-1.5 text-[11px] font-semibold text-[#111b21]">
-                      {unreadFromPeer}
-                    </span>
-                  )}
-                </div>
+                    Tutup
+                  </button>
+                )}
               </div>
-            </button>
+              {otherUsers.length === 0 ? (
+                <div className="px-6 py-10 text-center text-xs text-[#8696a0]">
+                  Tidak ada user lain ditemukan.
+                </div>
+              ) : (
+                otherUsers.map((user) => (
+                  <button
+                    key={user.username}
+                    type="button"
+                    onClick={() => {
+                      setActivePeer(user);
+                      setMessages([]);
+                      setShowNewChatPicker(false);
+                      setSidebarSearch("");
+                      void fetchChatState(user.username, true, true);
+                    }}
+                    className="flex w-full items-center gap-3 px-3.5 py-3 text-left transition border-b border-[#202c33]/60 hover:bg-[#202c33] cursor-pointer"
+                  >
+                    <div
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
+                      style={{ backgroundColor: user.avatarColor }}
+                    >
+                      {user.initials}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[15px] font-medium text-[#e9edef]">
+                        {user.displayName}
+                      </div>
+                      <div className="truncate text-xs text-[#8696a0]">
+                        @{user.username} · {user.bio}
+                      </div>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          ) : filteredThreads.length === 0 ? (
+            <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#202c33] text-[#00a884]">
+                <MessageSquarePlus className="h-6 w-6" />
+              </div>
+              <p className="mt-3 text-sm font-medium text-[#e9edef]">
+                Belum ada riwayat chat
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-[#8696a0]">
+                Pilih teman yang ingin Anda hubungi untuk memulai percakapan
+                terenkripsi.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowNewChatPicker(true)}
+                className="mt-4 rounded-full bg-[#00a884] px-4 py-2 text-xs font-semibold text-[#111b21] transition hover:bg-[#06cf9c] cursor-pointer"
+              >
+                Pilih User
+              </button>
+            </div>
+          ) : (
+            filteredThreads.map((t) => {
+              const isSelected = activePeer?.username === t.peer.username;
+              const preview =
+                t.lastMediaType === "image"
+                  ? `Foto${t.lastMessage ? `: ${t.lastMessage}` : ""}`
+                  : t.lastMediaType === "video"
+                  ? `Video${t.lastMessage ? `: ${t.lastMessage}` : ""}`
+                  : t.lastMediaType === "file"
+                  ? `File${t.lastMessage ? `: ${t.lastMessage}` : ""}`
+                  : t.lastMessage;
+
+              return (
+                <button
+                  key={t.peer.username}
+                  type="button"
+                  onClick={() => {
+                    setActivePeer(t.peer);
+                    void fetchChatState(t.peer.username, true, true);
+                  }}
+                  className={[
+                    "flex w-full items-center gap-3 px-3.5 py-3 text-left transition border-b border-[#202c33]/70 cursor-pointer",
+                    isSelected ? "bg-[#2a3942]" : "hover:bg-[#202c33]/80",
+                  ].join(" ")}
+                >
+                  <div
+                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
+                    style={{ backgroundColor: t.peer.avatarColor }}
+                  >
+                    {t.peer.initials}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[15px] font-medium text-[#e9edef]">
+                        {t.peer.displayName}
+                      </span>
+                      <span
+                        className={[
+                          "shrink-0 text-[11px]",
+                          t.unreadCount > 0 ? "text-[#00a884]" : "text-[#8696a0]",
+                        ].join(" ")}
+                      >
+                        {formatTimeWib(t.lastTimestamp)}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between gap-2">
+                      <p className="flex items-center gap-1 truncate text-[13px] text-[#8696a0]">
+                        {t.lastFromMe && (
+                          <CheckCheck
+                            className={[
+                              "h-3.5 w-3.5 shrink-0",
+                              t.lastRead ? "text-[#53bdeb]" : "text-[#8696a0]",
+                            ].join(" ")}
+                          />
+                        )}
+                        {t.lastMediaType === "image" && (
+                          <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        {t.lastMediaType === "video" && (
+                          <Film className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        {t.lastMediaType === "file" && (
+                          <FileText className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">{preview}</span>
+                      </p>
+                      {t.unreadCount > 0 && (
+                        <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#00a884] px-1.5 text-[11px] font-semibold text-[#111b21]">
+                          {t.unreadCount}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              );
+            })
           )}
         </div>
       </aside>
 
-      {/* RIGHT CHAT PANEL */}
+      {/* RIGHT PANEL: Empty Welcome State OR Active Chat */}
       <main
         className={[
           "relative flex h-full flex-1 flex-col bg-[#0b141a]",
-          chatOpen ? "flex" : "hidden md:flex",
+          activePeer ? "flex" : "hidden md:flex",
         ].join(" ")}
       >
-        {/* Subtle wallpaper */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 opacity-[0.04]"
@@ -643,260 +1209,331 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
           }}
         />
 
-        {/* Chat Header */}
-        <header className="relative z-10 flex h-[58px] shrink-0 items-center justify-between bg-[#202c33] px-4 border-l border-[#2a3942]/50">
-          <div className="flex items-center gap-3 min-w-0">
+        {!activePeer ? (
+          <div className="relative z-10 flex h-full flex-col items-center justify-center p-8 text-center">
+            <div className="flex h-20 w-20 items-center justify-center rounded-full bg-[#00a884]/10 text-[#00a884]">
+              <Lock className="h-9 w-9" />
+            </div>
+            <h2 className="mt-6 text-2xl font-light text-[#e9edef]">
+              SecondChat
+            </h2>
+            <p className="mt-2 max-w-md text-sm leading-relaxed text-[#8696a0]">
+              Pilih riwayat percakapan di sebelah kiri atau klik tombol{" "}
+              <strong className="text-[#e9edef]">Chat Baru</strong> untuk memilih
+              user yang ingin Anda hubungi.
+            </p>
             <button
               type="button"
-              onClick={() => setChatOpen(false)}
-              className="flex h-9 w-9 items-center justify-center rounded-full text-[#aebac1] hover:bg-white/10 md:hidden cursor-pointer"
+              onClick={() => setShowNewChatPicker(true)}
+              className="mt-5 inline-flex items-center gap-2 rounded-full bg-[#00a884] px-5 py-2.5 text-xs font-semibold text-[#111b21] transition hover:bg-[#06cf9c] cursor-pointer"
             >
-              <ArrowLeft className="h-5 w-5" />
+              <MessageSquarePlus className="h-4 w-4" />
+              <span>Mulai Chat Baru</span>
             </button>
-            <div
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
-              style={{ backgroundColor: peer?.avatarColor ?? "#e17076" }}
-            >
-              {peer?.initials ?? "?"}
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-[15px] font-medium text-[#e9edef]">
-                {peer?.displayName ?? "Memuat..."}
-              </div>
-              <div className="truncate text-[11px] text-[#00a884]">
-                online · @{peer?.username ?? ""}
-              </div>
+            <div className="mt-8 inline-flex items-center gap-1.5 text-[11px] text-[#8696a0]">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#00a884]" />
+              <span>
+                Semua pesan, foto, video, dan file dienkripsi dengan AES-256-GCM
+              </span>
             </div>
           </div>
-
-          <div className="hidden sm:flex items-center gap-2 text-[10px] tracking-[0.14em] uppercase text-[#8696a0]">
-            <span>SECONDCHAT · VERCEL LOCAL</span>
-          </div>
-        </header>
-
-        {/* Messages Feed */}
-        <div className="relative z-10 flex-1 overflow-y-auto px-4 py-4 sm:px-8 md:px-12 space-y-1.5">
-          {loading && messages.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-xs text-[#8696a0]">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              Memuat percakapan...
-            </div>
-          ) : (
-            messagesWithDividers.map((item) => {
-              if (item.kind === "divider") {
-                return (
-                  <div key={item.key} className="flex justify-center py-2">
-                    <span className="rounded-lg bg-[#182229] px-3 py-1 text-[11px] font-medium tracking-wide text-[#8696a0] shadow">
-                      {item.label}
-                    </span>
-                  </div>
-                );
-              }
-
-              const msg = item.message;
-              const isMe = msg.from === currentUser;
-              const mediaUrl = msg.mediaId
-                ? `/api/secondchat/media/${msg.mediaId}`
-                : null;
-
-              return (
-                <div
-                  key={item.key}
-                  className={[
-                    "flex w-full",
-                    isMe ? "justify-end" : "justify-start",
-                  ].join(" ")}
+        ) : (
+          <>
+            {/* Chat Header */}
+            <header className="relative z-10 flex h-[58px] shrink-0 items-center justify-between bg-[#202c33] px-4 border-l border-[#2a3942]/50">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setActivePeer(null)}
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#aebac1] hover:bg-white/10 md:hidden cursor-pointer"
                 >
-                  <div
-                    className={[
-                      "relative max-w-[84%] sm:max-w-[68%] rounded-xl px-2.5 py-2 text-[14px] leading-[19px] shadow-sm break-words",
-                      isMe
-                        ? "bg-[#005c4b] text-[#e9edef] rounded-tr-none"
-                        : "bg-[#202c33] text-[#e9edef] rounded-tl-none",
-                    ].join(" ")}
-                  >
-                    {/* Image Attachment */}
-                    {mediaUrl && msg.mediaType === "image" && (
-                      <button
-                        type="button"
-                        onClick={() => setLightboxUrl(mediaUrl)}
-                        className="mb-1.5 block overflow-hidden rounded-lg bg-black/25 cursor-zoom-in"
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={mediaUrl}
-                          alt={msg.mediaName || "Gambar"}
-                          className="max-h-[300px] w-full object-cover transition hover:scale-[1.01]"
-                        />
-                      </button>
-                    )}
-
-                    {/* Video Attachment */}
-                    {mediaUrl && msg.mediaType === "video" && (
-                      <div className="mb-1.5 overflow-hidden rounded-lg bg-black">
-                        <video
-                          src={mediaUrl}
-                          controls
-                          playsInline
-                          preload="metadata"
-                          className="max-h-[300px] w-full"
-                        />
-                      </div>
-                    )}
-
-                    {/* Text / Caption + Timestamp */}
-                    <div className="flex flex-wrap items-end justify-between gap-x-3">
-                      {msg.text ? (
-                        <span className="whitespace-pre-wrap">{msg.text}</span>
-                      ) : (
-                        <span className="text-[11px] text-white/55">
-                          {msg.mediaName ?? ""}
-                        </span>
-                      )}
-                      <span className="ml-auto inline-flex items-center gap-1 pt-0.5 text-[10.5px] leading-none text-white/60 select-none">
-                        <span>{formatTimeWib(msg.timestamp)}</span>
-                        {isMe && (
-                          <CheckCheck
-                            className={[
-                              "h-3.5 w-3.5",
-                              msg.read ? "text-[#53bdeb]" : "text-white/55",
-                            ].join(" ")}
-                          />
-                        )}
-                      </span>
-                    </div>
+                  <ArrowLeft className="h-5 w-5" />
+                </button>
+                <div
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
+                  style={{ backgroundColor: activePeer.avatarColor }}
+                >
+                  {activePeer.initials}
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-[15px] font-medium text-[#e9edef]">
+                    {activePeer.displayName}
+                  </div>
+                  <div className="truncate text-[11px] text-[#00a884]">
+                    @{activePeer.username} · {activePeer.bio}
                   </div>
                 </div>
-              );
-            })
-          )}
-          <div ref={messagesEndRef} />
-        </div>
+              </div>
 
-        {/* Pending Media Preview */}
-        {pendingPreviewUrl && pendingFile && (
-          <div className="relative z-20 mx-3 mb-2 flex items-center gap-3 rounded-xl border border-[#2a3942] bg-[#182229] p-2.5 shadow-lg">
-            <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-black">
-              {pendingMediaType === "image" ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={pendingPreviewUrl}
-                  alt="Preview"
-                  className="h-full w-full object-cover"
-                />
+              <div className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[#0a332c] px-2.5 py-1 text-[10px] font-semibold tracking-wider text-[#00a884] uppercase">
+                <Lock className="h-3 w-3" />
+                <span>AES-256-GCM</span>
+              </div>
+            </header>
+
+            {/* Messages Area */}
+            <div className="relative z-10 flex-1 overflow-y-auto px-4 py-4 sm:px-8 md:px-12 space-y-1.5">
+              {/* Encryption Notice Banner */}
+              <div className="flex justify-center pb-2">
+                <div className="inline-flex max-w-md items-center gap-2 rounded-lg bg-[#182229] px-3.5 py-2 text-center text-[11px] text-[#ffd279] shadow">
+                  <Lock className="h-3 w-3 shrink-0" />
+                  <span>
+                    Pesan, foto, video, dan file di obrolan ini dienkripsi
+                    dengan AES-256-GCM.
+                  </span>
+                </div>
+              </div>
+
+              {loadingMessages && messages.length === 0 ? (
+                <div className="flex h-48 items-center justify-center text-xs text-[#8696a0]">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Mendekripsi percakapan...
+                </div>
+              ) : messagesWithDividers.length === 0 ? (
+                <div className="flex h-40 items-center justify-center text-xs text-[#8696a0]">
+                  Belum ada pesan dengan {activePeer.displayName}. Mulai
+                  percakapan di bawah!
+                </div>
               ) : (
-                <video
-                  src={pendingPreviewUrl}
-                  className="h-full w-full object-cover"
-                  muted
-                />
+                messagesWithDividers.map((item) => {
+                  if (item.kind === "divider") {
+                    return (
+                      <div key={item.key} className="flex justify-center py-2">
+                        <span className="rounded-lg bg-[#182229] px-3 py-1 text-[11px] font-medium tracking-wide text-[#8696a0] shadow">
+                          {item.label}
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  const msg = item.message;
+                  const isMe = msg.from === currentUser.username;
+                  const mediaUrl = msg.mediaId
+                    ? `/api/secondchat/media/${msg.mediaId}`
+                    : null;
+
+                  return (
+                    <div
+                      key={item.key}
+                      className={[
+                        "flex w-full",
+                        isMe ? "justify-end" : "justify-start",
+                      ].join(" ")}
+                    >
+                      <div
+                        className={[
+                          "relative max-w-[84%] sm:max-w-[68%] rounded-xl px-2.5 py-2 text-[14px] leading-[19px] shadow-sm break-words",
+                          isMe
+                            ? "bg-[#005c4b] text-[#e9edef] rounded-tr-none"
+                            : "bg-[#202c33] text-[#e9edef] rounded-tl-none",
+                        ].join(" ")}
+                      >
+                        {mediaUrl && msg.mediaType === "image" && (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxUrl(mediaUrl)}
+                            className="mb-1.5 block overflow-hidden rounded-lg bg-black/25 cursor-zoom-in"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={mediaUrl}
+                              alt={msg.mediaName || "Gambar terenkripsi"}
+                              className="max-h-[300px] w-full object-cover transition hover:scale-[1.01]"
+                            />
+                          </button>
+                        )}
+
+                        {mediaUrl && msg.mediaType === "video" && (
+                          <div className="mb-1.5 overflow-hidden rounded-lg bg-black">
+                            <video
+                              src={mediaUrl}
+                              controls
+                              playsInline
+                              preload="metadata"
+                              className="max-h-[300px] w-full"
+                            />
+                          </div>
+                        )}
+
+                        {mediaUrl && msg.mediaType === "file" && (
+                          <a
+                            href={mediaUrl}
+                            download={msg.mediaName || "file"}
+                            className="mb-1.5 flex items-center gap-3 rounded-lg bg-black/20 px-3 py-2.5 transition hover:bg-black/35"
+                          >
+                            <FileText className="h-7 w-7 shrink-0 text-[#00a884]" />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-medium text-white">
+                                {msg.mediaName || "Dokumen"}
+                              </div>
+                              <div className="text-[10px] text-white/60">
+                                {formatBytes(msg.mediaSize)} · Terenkripsi
+                              </div>
+                            </div>
+                            <Download className="h-4 w-4 shrink-0 text-white/70" />
+                          </a>
+                        )}
+
+                        <div className="flex flex-wrap items-end justify-between gap-x-3">
+                          {msg.text ? (
+                            <span className="whitespace-pre-wrap">{msg.text}</span>
+                          ) : (
+                            <span className="text-[11px] text-white/55">
+                              {msg.mediaType !== "file" ? msg.mediaName ?? "" : ""}
+                            </span>
+                          )}
+                          <span className="ml-auto inline-flex items-center gap-1 pt-0.5 text-[10.5px] leading-none text-white/60 select-none">
+                            <span>{formatTimeWib(msg.timestamp)}</span>
+                            {isMe && (
+                              <CheckCheck
+                                className={[
+                                  "h-3.5 w-3.5",
+                                  msg.read ? "text-[#53bdeb]" : "text-white/55",
+                                ].join(" ")}
+                              />
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
               )}
+              <div ref={messagesEndRef} />
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-xs font-medium text-white">
-                {pendingFile.name}
+
+            {/* Pending Media Preview */}
+            {pendingFile && (
+              <div className="relative z-20 mx-3 mb-2 flex items-center gap-3 rounded-xl border border-[#2a3942] bg-[#182229] p-2.5 shadow-lg">
+                <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black/40">
+                  {pendingMediaType === "image" && pendingPreviewUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={pendingPreviewUrl}
+                      alt="Preview"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : pendingMediaType === "video" && pendingPreviewUrl ? (
+                    <video
+                      src={pendingPreviewUrl}
+                      className="h-full w-full object-cover"
+                      muted
+                    />
+                  ) : (
+                    <FileText className="h-6 w-6 text-[#00a884]" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs font-medium text-white">
+                    {pendingFile.name}
+                  </div>
+                  <div className="text-[11px] text-[#8696a0]">
+                    {pendingMediaType === "image"
+                      ? "Gambar"
+                      : pendingMediaType === "video"
+                      ? "Video"
+                      : "File"}{" "}
+                    · {formatBytes(pendingFile.size)} · Akan dienkripsi AES-256
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearPendingFile}
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-[#8696a0] hover:bg-white/10 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <div className="text-[11px] text-[#8696a0]">
-                {pendingMediaType === "image" ? "Gambar" : "Video"} ·{" "}
-                {formatBytes(pendingFile.size)}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={clearPendingFile}
-              className="flex h-8 w-8 items-center justify-center rounded-full text-[#8696a0] hover:bg-white/10 hover:text-white cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-
-        {/* Quick Emoji Picker */}
-        {showEmoji && (
-          <div className="relative z-20 mx-3 mb-2 flex flex-wrap gap-1.5 rounded-xl border border-[#2a3942] bg-[#202c33] p-2.5 shadow-xl">
-            {QUICK_EMOJIS.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                onClick={() => {
-                  setDraft((prev) => prev + emoji);
-                  composerRef.current?.focus();
-                }}
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-lg transition hover:bg-white/10 cursor-pointer"
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Error Toast */}
-        {errorToast && (
-          <div className="relative z-20 mx-3 mb-2 flex items-center justify-between rounded-lg border border-red-500/30 bg-red-500/15 px-3 py-1.5 text-xs text-red-300">
-            <span>{errorToast}</span>
-            <button
-              type="button"
-              onClick={() => setErrorToast(null)}
-              className="ml-2 hover:text-white cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Composer */}
-        <footer className="relative z-10 flex items-end gap-1.5 sm:gap-2 bg-[#202c33] px-2.5 py-2.5 sm:px-4">
-          <button
-            type="button"
-            onClick={() => setShowEmoji((v) => !v)}
-            title="Emoji"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
-          >
-            <Smile className="h-5 w-5" />
-          </button>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
-            onChange={handleFileChange}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            title="Kirim Gambar atau Video (maks 4 MB)"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
-          >
-            <Paperclip className="h-5 w-5" />
-          </button>
-
-          <textarea
-            ref={composerRef}
-            rows={1}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={
-              pendingFile ? "Tambahkan keterangan..." : "Ketik pesan"
-            }
-            className="max-h-28 min-h-[42px] flex-1 resize-none rounded-lg bg-[#2a3942] px-4 py-2.5 text-[14px] text-[#e9edef] placeholder-[#8696a0] outline-none"
-          />
-
-          <button
-            type="button"
-            onClick={() => void handleSend()}
-            disabled={(!draft.trim() && !pendingFile) || sending}
-            title="Kirim"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#00a884] text-[#111b21] transition hover:bg-[#06cf9c] disabled:bg-[#2a3942] disabled:text-[#8696a0] cursor-pointer"
-          >
-            {sending ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Send className="h-4 w-4 translate-x-[-1px]" />
             )}
-          </button>
-        </footer>
+
+            {/* Quick Emoji Picker */}
+            {showEmoji && (
+              <div className="relative z-20 mx-3 mb-2 flex flex-wrap gap-1.5 rounded-xl border border-[#2a3942] bg-[#202c33] p-2.5 shadow-xl">
+                {QUICK_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => {
+                      setDraft((prev) => prev + emoji);
+                      composerRef.current?.focus();
+                    }}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-lg transition hover:bg-white/10 cursor-pointer"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Error Toast */}
+            {errorToast && (
+              <div className="relative z-20 mx-3 mb-2 flex items-center justify-between rounded-lg border border-red-500/30 bg-red-500/15 px-3 py-1.5 text-xs text-red-300">
+                <span>{errorToast}</span>
+                <button
+                  type="button"
+                  onClick={() => setErrorToast(null)}
+                  className="ml-2 hover:text-white cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Composer */}
+            <footer className="relative z-10 flex items-end gap-1.5 sm:gap-2 bg-[#202c33] px-2.5 py-2.5 sm:px-4">
+              <button
+                type="button"
+                onClick={() => setShowEmoji((v) => !v)}
+                title="Emoji"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <Smile className="h-5 w-5" />
+              </button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Kirim Gambar, Video, atau File (maks 4 MB)"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <Paperclip className="h-5 w-5" />
+              </button>
+
+              <textarea
+                ref={composerRef}
+                rows={1}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={handleComposerKeyDown}
+                placeholder={
+                  pendingFile ? "Tambahkan keterangan..." : "Ketik pesan terenkripsi"
+                }
+                className="max-h-28 min-h-[42px] flex-1 resize-none rounded-lg bg-[#2a3942] px-4 py-2.5 text-[14px] text-[#e9edef] placeholder-[#8696a0] outline-none"
+              />
+
+              <button
+                type="button"
+                onClick={() => void handleSend()}
+                disabled={(!draft.trim() && !pendingFile) || sending}
+                title="Kirim"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#00a884] text-[#111b21] transition hover:bg-[#06cf9c] disabled:bg-[#2a3942] disabled:text-[#8696a0] cursor-pointer"
+              >
+                {sending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4 translate-x-[-1px]" />
+                )}
+              </button>
+            </footer>
+          </>
+        )}
       </main>
 
       {/* Image Lightbox */}

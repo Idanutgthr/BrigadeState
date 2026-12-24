@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireBrigadeAuth } from "@/lib/openwa";
 import {
-  addMessage,
-  getConversation,
-  markConversationRead,
+  addEncryptedMessage,
+  getAuthenticatedSecondChatUser,
+  getChatThreads,
+  getConversationWithPeer,
+  markThreadRead,
   normalizeUsername,
 } from "@/lib/secondchat";
 
@@ -12,27 +14,56 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const username = normalizeUsername(
-    request.nextUrl.searchParams.get("username")
-  );
-  if (!username) {
+  const me = getAuthenticatedSecondChatUser(request);
+  if (!me) {
     return NextResponse.json(
-      { ok: false, error: "Username tidak valid. Gunakan wildan atau betha." },
-      { status: 400 }
+      { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
+      { status: 401 }
     );
   }
 
+  const peerParam = request.nextUrl.searchParams.get("peer");
   const shouldMarkRead =
     request.nextUrl.searchParams.get("markRead") === "1" ||
     request.nextUrl.searchParams.get("markRead") === "true";
 
-  if (shouldMarkRead) {
-    markConversationRead(username);
+  const threads = getChatThreads(me.username);
+
+  if (!peerParam) {
+    return NextResponse.json(
+      { ok: true, me, threads },
+      { status: 200, headers: { "Cache-Control": "no-store" } }
+    );
   }
 
-  const conversation = getConversation(username);
+  const peerUsername = normalizeUsername(peerParam);
+  if (!peerUsername || peerUsername === me.username) {
+    return NextResponse.json(
+      { ok: false, error: "Pengguna tujuan tidak valid." },
+      { status: 400 }
+    );
+  }
+
+  if (shouldMarkRead) {
+    markThreadRead(me.username, peerUsername);
+  }
+
+  const conversation = getConversationWithPeer(me.username, peerUsername);
+  if (!conversation.peer) {
+    return NextResponse.json(
+      { ok: false, error: "Pengguna tidak ditemukan." },
+      { status: 404 }
+    );
+  }
+
   return NextResponse.json(
-    { ok: true, ...conversation },
+    {
+      ok: true,
+      me,
+      peer: conversation.peer,
+      messages: conversation.messages,
+      threads: getChatThreads(me.username),
+    },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
 }
@@ -42,17 +73,25 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  let body: { username?: string; text?: string; mediaId?: string };
+  const me = getAuthenticatedSecondChatUser(request);
+  if (!me) {
+    return NextResponse.json(
+      { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
+      { status: 401 }
+    );
+  }
+
+  let body: { to?: string; text?: string; mediaId?: string };
   try {
     body = await request.json();
   } catch {
     return NextResponse.json({ ok: false, error: "INVALID_JSON" }, { status: 400 });
   }
 
-  const username = normalizeUsername(body.username);
-  if (!username) {
+  const toUsername = normalizeUsername(body.to);
+  if (!toUsername || toUsername === me.username) {
     return NextResponse.json(
-      { ok: false, error: "Username tidak valid. Gunakan wildan atau betha." },
+      { ok: false, error: "Penerima tidak valid." },
       { status: 400 }
     );
   }
@@ -62,14 +101,27 @@ export async function POST(request: NextRequest) {
 
   if (!text && !mediaId) {
     return NextResponse.json(
-      { ok: false, error: "Pesan atau media tidak boleh kosong." },
+      { ok: false, error: "Pesan atau file tidak boleh kosong." },
       { status: 400 }
     );
   }
 
-  const message = addMessage({ from: username, text, mediaId });
+  const result = addEncryptedMessage({
+    from: me.username,
+    to: toUsername,
+    text,
+    mediaId,
+  });
+
+  if (!result.ok) {
+    return NextResponse.json(
+      { ok: false, error: result.error },
+      { status: 400 }
+    );
+  }
+
   return NextResponse.json(
-    { ok: true, message },
+    { ok: true, message: result.message },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
 }

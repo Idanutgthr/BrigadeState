@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireBrigadeAuth } from "@/lib/openwa";
-import { getMediaFile } from "@/lib/secondchat";
+import {
+  getAuthenticatedSecondChatUser,
+  getDecryptedMediaForUser,
+} from "@/lib/secondchat";
 
 export async function GET(
   request: NextRequest,
@@ -10,8 +13,16 @@ export async function GET(
     return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
   }
 
+  const me = getAuthenticatedSecondChatUser(request);
+  if (!me) {
+    return NextResponse.json(
+      { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
+      { status: 401 }
+    );
+  }
+
   const { id } = await context.params;
-  const entry = getMediaFile(id);
+  const entry = getDecryptedMediaForUser(id, me.username);
   if (!entry) {
     return NextResponse.json(
       { ok: false, error: "MEDIA_NOT_FOUND" },
@@ -19,10 +30,21 @@ export async function GET(
     );
   }
 
-  const { meta, buffer } = entry;
+  const { buffer, mimeType, fileName, mediaType } = entry;
   const total = buffer.length;
-  const rangeHeader = request.headers.get("range");
+  const safeDownloadName = fileName.replace(/["\\\r\n]/g, "_");
+  const baseHeaders: Record<string, string> = {
+    "Content-Type": mimeType,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+  };
 
+  if (mediaType === "file") {
+    baseHeaders["Content-Disposition"] = `attachment; filename="${safeDownloadName}"`;
+  }
+
+  const rangeHeader = request.headers.get("range");
   if (rangeHeader && rangeHeader.startsWith("bytes=")) {
     const [startRaw, endRaw] = rangeHeader.replace("bytes=", "").split("-");
     const start = Number.parseInt(startRaw, 10);
@@ -39,11 +61,9 @@ export async function GET(
       return new NextResponse(new Uint8Array(chunk), {
         status: 206,
         headers: {
-          "Content-Type": meta.mimeType,
+          ...baseHeaders,
           "Content-Range": `bytes ${start}-${end}/${total}`,
-          "Accept-Ranges": "bytes",
           "Content-Length": String(chunk.length),
-          "Cache-Control": "private, max-age=3600",
         },
       });
     }
@@ -52,10 +72,8 @@ export async function GET(
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,
     headers: {
-      "Content-Type": meta.mimeType,
-      "Accept-Ranges": "bytes",
+      ...baseHeaders,
       "Content-Length": String(total),
-      "Cache-Control": "private, max-age=3600",
     },
   });
 }

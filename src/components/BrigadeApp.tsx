@@ -2,7 +2,17 @@
 
 import Image from "next/image";
 import { AnimatePresence, motion, type Variants } from "framer-motion";
-import { Lock, ArrowUpRight, ShieldCheck, Loader2 } from "lucide-react";
+import {
+  Lock,
+  ArrowLeft,
+  ArrowUpRight,
+  ShieldCheck,
+  Loader2,
+  MessageCircle,
+  MessagesSquare,
+} from "lucide-react";
+import { WhatsAppApp } from "@/components/WhatsAppApp";
+import { SecondChatApp } from "@/components/SecondChatApp";
 import {
   useCallback,
   useEffect,
@@ -45,9 +55,11 @@ const INDONESIAN_MONTHS = [
   "DESEMBER",
 ];
 
-const APP_SLOTS = [
-  { id: "slot-1", label: "APK ICON" },
-  { id: "slot-2", label: "APK ICON" },
+type EmbeddedApp = "whatsapp" | "secondchat" | null;
+
+const APP_SLOTS: Array<{ id: string; label: string; app?: Exclude<EmbeddedApp, null> }> = [
+  { id: "slot-1", label: "WhatsApp", app: "whatsapp" },
+  { id: "slot-2", label: "SecondChat", app: "secondchat" },
   { id: "slot-3", label: "APK ICON" },
   { id: "slot-4", label: "APK ICON" },
   { id: "slot-5", label: "APK ICON" },
@@ -119,6 +131,7 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
     time: "--.--",
     date: "",
   });
+  const [activeApp, setActiveApp] = useState<EmbeddedApp>(null);
 
   const hiddenInputRef = useRef<HTMLInputElement>(null);
 
@@ -188,6 +201,20 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
           setErrorMessage("TOO_MANY_ATTEMPTS");
           setShakeKey((k) => k + 1);
           setPin("");
+          return;
+        }
+
+        const errData = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+
+        if (res.status >= 500 || errData.error === "SERVER_MISCONFIGURED") {
+          setErrorMessage("ENV BELUM DIKONFIGURASI");
+          setShakeKey((k) => k + 1);
+          setTimeout(() => {
+            setPin("");
+            hiddenInputRef.current?.focus({ preventScroll: true });
+          }, 480);
           return;
         }
 
@@ -286,6 +313,7 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
+      setActiveApp(null);
       setPin("");
       setErrorMessage(null);
       setSlide(1);
@@ -295,7 +323,8 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
   const showWrongPassword =
     errorMessage === "WRONG PASSWORD" ||
     errorMessage === "CONNECTION ERROR" ||
-    errorMessage === "TOO_MANY_ATTEMPTS";
+    errorMessage === "TOO_MANY_ATTEMPTS" ||
+    errorMessage === "ENV BELUM DIKONFIGURASI";
 
   const promptText =
     errorMessage === "TOO_MANY_ATTEMPTS"
@@ -556,91 +585,194 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0, transition: { duration: 0.35 } }}
             transition={{ duration: 0.5, ease: EASE_ELEGANT }}
-            className="relative z-10 flex min-h-screen w-full flex-col justify-between px-6 py-8 sm:px-10 sm:py-10 md:px-16 md:py-12"
+            className={[
+              "relative z-10 flex w-full flex-col justify-between",
+              activeApp
+                ? "h-screen px-4 py-4 sm:px-8 sm:py-5 md:px-10 md:py-6"
+                : "min-h-screen px-6 py-8 sm:px-10 sm:py-10 md:px-16 md:py-12",
+            ].join(" ")}
           >
-            {/* Top Centered Header */}
-            <motion.header
-              custom={0}
-              variants={slide3ItemVariants}
-              initial="hidden"
-              animate="visible"
-              className="relative flex w-full items-center justify-center pt-2"
-            >
-              <h1 className="font-sans text-lg sm:text-xl md:text-[1.65rem] font-bold tracking-[0.14em] text-white uppercase pl-[0.14em]">
-                BRIGADE STATE
-              </h1>
-
-              {/* Minimalist Security Lock / Sign Out Button */}
-              <button
-                type="button"
-                onClick={() => void handleLogout()}
-                title="Kunci & Keluar"
-                aria-label="Kunci sesi dan keluar"
-                className="group absolute right-0 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-[11px] font-sans font-medium tracking-[0.12em] text-white/70 uppercase backdrop-blur-md transition-all duration-300 hover:border-white/35 hover:bg-white/15 hover:text-white cursor-pointer"
+            {/* Header Bar (adapts to mockup when an app is open inside Brigade State) */}
+            {activeApp ? (
+              <motion.header
+                key="embedded-header"
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.45, ease: EASE_ELEGANT }}
+                className="flex w-full shrink-0 items-center justify-between pb-3 sm:pb-4"
               >
-                <Lock className="h-3.5 w-3.5 transition-transform duration-300 group-hover:scale-105" />
-                <span className="hidden sm:inline">LOCK</span>
-              </button>
-            </motion.header>
+                <h1 className="font-sans text-lg sm:text-2xl md:text-[1.95rem] font-bold tracking-[0.06em] text-white uppercase">
+                  BRIGADE STATE
+                </h1>
 
-            {/* Main Dashboard Content Grid */}
-            <div className="mx-auto my-auto flex w-full max-w-[1220px] flex-col-reverse items-center justify-between gap-12 py-10 lg:flex-row lg:gap-16">
-              {/* Left: 2x3 APK Icon Grid */}
-              <div className="grid grid-cols-3 gap-4 sm:gap-7 md:gap-9 lg:gap-10">
-                {APP_SLOTS.map((slot, idx) => (
-                  <motion.button
-                    key={slot.id}
+                <div className="flex items-center gap-3 sm:gap-5">
+                  <span className="font-sans text-lg sm:text-2xl md:text-[1.95rem] font-bold tracking-[-0.02em] text-white tabular-nums">
+                    {clock.time}
+                  </span>
+                  <button
                     type="button"
-                    custom={1 + idx}
-                    variants={slide3ItemVariants}
-                    initial="hidden"
-                    animate="visible"
-                    whileHover={{ y: -6, scale: 1.03 }}
-                    whileTap={{ scale: 0.97 }}
-                    className="group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-[#c7c7c7]/95 text-black shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-sm transition-shadow duration-300 hover:bg-white hover:shadow-[0_18px_48px_rgba(255,255,255,0.14)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                    onClick={() => setActiveApp(null)}
+                    aria-label="Kembali ke Beranda Brigade State"
+                    className="group inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 text-xs font-sans font-semibold tracking-[0.06em] text-white uppercase backdrop-blur-md transition hover:border-white/45 hover:bg-white/20 cursor-pointer"
                   >
-                    <span className="font-sans text-[11px] sm:text-xs font-medium tracking-[0.06em] text-black/85">
-                      {slot.label}
-                    </span>
-                    <ArrowUpRight className="mt-1 h-3.5 w-3.5 text-black/0 transition-all duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-black/60" />
-                  </motion.button>
-                ))}
-              </div>
+                    <ArrowLeft className="h-3.5 w-3.5 transition-transform duration-200 group-hover:-translate-x-0.5" />
+                    <span>Kembali</span>
+                  </button>
+                </div>
+              </motion.header>
+            ) : (
+              <motion.header
+                key="home-header"
+                custom={0}
+                variants={slide3ItemVariants}
+                initial="hidden"
+                animate="visible"
+                className="relative flex w-full items-center justify-center pt-2"
+              >
+                <h1 className="font-sans text-lg sm:text-xl md:text-[1.65rem] font-bold tracking-[0.14em] text-white uppercase pl-[0.14em]">
+                  BRIGADE STATE
+                </h1>
 
-              {/* Right: Live Clock & Indonesian Date */}
-              <div className="flex flex-col items-center text-center lg:items-center lg:pr-4">
-                <motion.div
-                  custom={7}
-                  variants={slide3ItemVariants}
-                  initial="hidden"
-                  animate="visible"
-                  className="font-sans text-[4.4rem] sm:text-[6.2rem] md:text-[7.5rem] lg:text-[8.4rem] font-bold leading-none tracking-[-0.03em] text-white tabular-nums drop-shadow-[0_4px_24px_rgba(0,0,0,0.35)]"
+                {/* Minimalist Security Lock / Sign Out Button */}
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  title="Kunci & Keluar"
+                  aria-label="Kunci sesi dan keluar"
+                  className="group absolute right-0 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-[11px] font-sans font-medium tracking-[0.12em] text-white/70 uppercase backdrop-blur-md transition-all duration-300 hover:border-white/35 hover:bg-white/15 hover:text-white cursor-pointer"
                 >
-                  {clock.time}
-                </motion.div>
-                <motion.div
-                  custom={8}
-                  variants={slide3ItemVariants}
-                  initial="hidden"
-                  animate="visible"
-                  className="mt-3 sm:mt-4 font-sans text-xs sm:text-sm md:text-[1.15rem] font-bold tracking-[0.12em] text-white uppercase"
-                >
-                  {clock.date || "\u00A0"}
-                </motion.div>
-              </div>
-            </div>
+                  <Lock className="h-3.5 w-3.5 transition-transform duration-300 group-hover:scale-105" />
+                  <span className="hidden sm:inline">LOCK</span>
+                </button>
+              </motion.header>
+            )}
 
-            {/* Subtle Bottom Security Status */}
-            <motion.footer
-              custom={9}
-              variants={slide3ItemVariants}
-              initial="hidden"
-              animate="visible"
-              className="flex w-full items-center justify-center gap-2 text-[10px] sm:text-[11px] font-sans tracking-[0.2em] text-white/35 uppercase"
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-white/40" />
-              <span>SECURED SESSION · WIB</span>
-            </motion.footer>
+            {/* Main Content: either Embedded App Window OR 2x3 Home Grid */}
+            <AnimatePresence mode="wait">
+              {activeApp ? (
+                <motion.div
+                  key={`embedded-${activeApp}`}
+                  initial={{ opacity: 0, y: 18, scale: 0.985 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 14, scale: 0.985 }}
+                  transition={{ duration: 0.4, ease: EASE_ELEGANT }}
+                  className="relative flex-1 min-h-0 w-full overflow-hidden rounded-[22px] sm:rounded-[28px] border-[6px] sm:border-[10px] border-[#2c2c2e]/85 bg-[#111b21] shadow-[0_28px_90px_rgba(0,0,0,0.85)]"
+                >
+                  {activeApp === "whatsapp" ? (
+                    <WhatsAppApp
+                      embedded
+                      onBack={() => setActiveApp(null)}
+                    />
+                  ) : (
+                    <SecondChatApp embedded />
+                  )}
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="home-grid"
+                  initial={{ opacity: 0, y: 16 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -12 }}
+                  transition={{ duration: 0.35, ease: EASE_ELEGANT }}
+                  className="mx-auto my-auto flex w-full max-w-[1220px] flex-col-reverse items-center justify-between gap-12 py-10 lg:flex-row lg:gap-16"
+                >
+                  {/* Left: 2x3 APK Icon Grid */}
+                  <div className="grid grid-cols-3 gap-4 sm:gap-7 md:gap-9 lg:gap-10">
+                    {APP_SLOTS.map((slot, idx) => {
+                      const isWhatsApp = slot.id === "slot-1";
+                      const isSecondChat = slot.id === "slot-2";
+
+                      const tileClass = isWhatsApp
+                        ? "group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-gradient-to-br from-[#25D366] to-[#128C7E] text-white shadow-[0_12px_36px_rgba(37,211,102,0.28)] backdrop-blur-sm transition-shadow duration-300 hover:shadow-[0_18px_48px_rgba(37,211,102,0.42)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                        : isSecondChat
+                        ? "group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-gradient-to-br from-[#00a884] via-[#007a63] to-[#005c4b] text-white shadow-[0_12px_36px_rgba(0,168,132,0.28)] backdrop-blur-sm transition-shadow duration-300 hover:shadow-[0_18px_48px_rgba(0,168,132,0.45)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                        : "group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-[#c7c7c7]/95 text-black shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-sm transition-shadow duration-300 hover:bg-white hover:shadow-[0_18px_48px_rgba(255,255,255,0.14)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80";
+
+                      const inner = isWhatsApp ? (
+                        <>
+                          <MessageCircle className="h-9 w-9 sm:h-10 sm:w-10 md:h-11 md:w-11 fill-white/15 stroke-[1.9] transition-transform duration-300 group-hover:scale-105" />
+                          <span className="mt-1.5 font-sans text-[11px] sm:text-xs font-semibold tracking-[0.04em] text-white">
+                            {slot.label}
+                          </span>
+                        </>
+                      ) : isSecondChat ? (
+                        <>
+                          <MessagesSquare className="h-9 w-9 sm:h-10 sm:w-10 md:h-11 md:w-11 stroke-[1.85] transition-transform duration-300 group-hover:scale-105" />
+                          <span className="mt-1.5 font-sans text-[10.5px] sm:text-[11.5px] font-semibold tracking-[0.02em] text-white">
+                            {slot.label}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="font-sans text-[11px] sm:text-xs font-medium tracking-[0.06em] text-black/85">
+                            {slot.label}
+                          </span>
+                          <ArrowUpRight className="mt-1 h-3.5 w-3.5 text-black/0 transition-all duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-black/60" />
+                        </>
+                      );
+
+                      return (
+                        <motion.div
+                          key={slot.id}
+                          custom={1 + idx}
+                          variants={slide3ItemVariants}
+                          initial="hidden"
+                          animate="visible"
+                          whileHover={{ y: -6, scale: 1.03 }}
+                          whileTap={{ scale: 0.97 }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (slot.app) setActiveApp(slot.app);
+                            }}
+                            className={tileClass}
+                          >
+                            {inner}
+                          </button>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Right: Live Clock & Indonesian Date */}
+                  <div className="flex flex-col items-center text-center lg:items-center lg:pr-4">
+                    <motion.div
+                      custom={7}
+                      variants={slide3ItemVariants}
+                      initial="hidden"
+                      animate="visible"
+                      className="font-sans text-[4.4rem] sm:text-[6.2rem] md:text-[7.5rem] lg:text-[8.4rem] font-bold leading-none tracking-[-0.03em] text-white tabular-nums drop-shadow-[0_4px_24px_rgba(0,0,0,0.35)]"
+                    >
+                      {clock.time}
+                    </motion.div>
+                    <motion.div
+                      custom={8}
+                      variants={slide3ItemVariants}
+                      initial="hidden"
+                      animate="visible"
+                      className="mt-3 sm:mt-4 font-sans text-xs sm:text-sm md:text-[1.15rem] font-bold tracking-[0.12em] text-white uppercase"
+                    >
+                      {clock.date || "\u00A0"}
+                    </motion.div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Subtle Bottom Security Status (hidden when app fills viewport) */}
+            {!activeApp && (
+              <motion.footer
+                custom={9}
+                variants={slide3ItemVariants}
+                initial="hidden"
+                animate="visible"
+                className="flex w-full items-center justify-center gap-2 text-[10px] sm:text-[11px] font-sans tracking-[0.2em] text-white/35 uppercase"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-white/40" />
+                <span>SECURED SESSION · WIB</span>
+              </motion.footer>
+            )}
           </motion.section>
         )}
       </AnimatePresence>

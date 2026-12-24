@@ -2,6 +2,7 @@
 
 import {
   ArrowLeft,
+  Camera,
   CheckCheck,
   Download,
   FileText,
@@ -21,6 +22,7 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
+import { SecondChatCameraModal } from "@/components/SecondChatCameraModal";
 import {
   useCallback,
   useEffect,
@@ -236,6 +238,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     null
   );
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [showCamera, setShowCamera] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -1528,6 +1531,14 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
               >
                 <Paperclip className="h-5 w-5" />
               </button>
+              <button
+                type="button"
+                onClick={() => setShowCamera(true)}
+                title="Ambil Foto atau Rekam Video dari Kamera"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <Camera className="h-5 w-5" />
+              </button>
 
               <textarea
                 ref={composerRef}
@@ -1558,6 +1569,24 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
           </>
         )}
       </main>
+
+      {/* Camera Capture Modal (Photo & Video) */}
+      <SecondChatCameraModal
+        open={showCamera}
+        onClose={() => setShowCamera(false)}
+        onCapture={(file, mediaType) => {
+          if (file.size > MAX_UPLOAD_BYTES) {
+            setErrorToast("Ukuran hasil rekaman melebihi batas 4 MB.");
+            return;
+          }
+          if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+          setErrorToast(null);
+          setPendingFile(file);
+          setPendingMediaType(mediaType);
+          setPendingPreviewUrl(URL.createObjectURL(file));
+          setTimeout(() => composerRef.current?.focus(), 80);
+        }}
+      />
 
       {/* Image Lightbox */}
       {lightboxUrl && (

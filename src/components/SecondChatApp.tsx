@@ -217,6 +217,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
 
   // Authenticated Chat State
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
+  const [loadingThreads, setLoadingThreads] = useState(false);
   const [activePeer, setActivePeer] = useState<PublicUser | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -288,8 +289,14 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   }, [pendingPreviewUrl]);
 
   const fetchChatState = useCallback(
-    async (peerUsername: string | null, markRead: boolean, showSpinner = false) => {
+    async (
+      peerUsername: string | null,
+      markRead: boolean,
+      showSpinner = false,
+      showThreadSpinner = false
+    ) => {
       if (showSpinner && peerUsername) setLoadingMessages(true);
+      if (showThreadSpinner) setLoadingThreads(true);
       try {
         const url = peerUsername
           ? `/api/secondchat/messages?peer=${encodeURIComponent(peerUsername)}&markRead=${markRead ? "1" : "0"}`
@@ -310,6 +317,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         }
       } finally {
         if (showSpinner && peerUsername) setLoadingMessages(false);
+        if (showThreadSpinner) setLoadingThreads(false);
       }
     },
     []
@@ -318,12 +326,18 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   // Poll threads & active conversation when logged in
   useEffect(() => {
     if (!currentUser) return;
-    void fetchChatState(activePeer?.username ?? null, Boolean(activePeer), Boolean(activePeer));
+    void fetchChatState(
+      activePeer?.username ?? null,
+      Boolean(activePeer),
+      Boolean(activePeer),
+      threads.length === 0
+    );
     const timer = setInterval(() => {
-      void fetchChatState(activePeer?.username ?? null, Boolean(activePeer), false);
+      void fetchChatState(activePeer?.username ?? null, Boolean(activePeer), false, false);
     }, 2000);
     return () => clearInterval(timer);
-  }, [activePeer?.username, currentUser, fetchChatState]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePeer?.username, currentUser?.username, fetchChatState]);
 
   useEffect(() => {
     if (messages.length !== prevMsgCountRef.current) {
@@ -352,20 +366,24 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
           setTimeout(() => setLoginPin(""), 350);
           return;
         }
+        setLoadingThreads(true);
         setCurrentUser(data.user);
         setSelectedLoginUser(null);
         setLoginPin("");
         setActivePeer(null);
         setMessages([]);
         setShowNewChatPicker(false);
-        await fetchUsers();
+        await Promise.all([
+          fetchUsers(),
+          fetchChatState(null, false, false, true),
+        ]);
       } catch {
         setLoginError("Koneksi terputus. Coba lagi.");
       } finally {
         setLoginBusy(false);
       }
     },
-    [fetchUsers, loginBusy, selectedLoginUser]
+    [fetchChatState, fetchUsers, loginBusy, selectedLoginUser]
   );
 
   const handleLoginPinChange = (next: string) => {
@@ -1090,6 +1108,11 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                   </button>
                 ))
               )}
+            </div>
+          ) : loadingThreads ? (
+            <div className="flex h-full items-center justify-center px-6 text-center text-xs text-[#8696a0]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#00a884]" />
+              <span>Memuat riwayat chat...</span>
             </div>
           ) : filteredThreads.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center px-6 text-center">

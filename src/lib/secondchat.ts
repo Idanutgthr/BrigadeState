@@ -107,6 +107,7 @@ const AVATAR_PALETTE = [
 
 const globalCache = globalThis as unknown as {
   __secondChatStoreV2?: StoreState;
+  __secondChatStoreMtime?: number;
   __secondChatEncBuffers?: Map<string, Buffer>;
 };
 
@@ -185,22 +186,33 @@ function createInitialState(): StoreState {
 }
 
 function loadState(): StoreState {
-  if (globalCache.__secondChatStoreV2) {
-    return globalCache.__secondChatStoreV2;
-  }
-
   ensureDirs();
   try {
     if (fs.existsSync(DB_FILE)) {
+      const stat = fs.statSync(DB_FILE);
+      if (
+        globalCache.__secondChatStoreV2 &&
+        globalCache.__secondChatStoreMtime === stat.mtimeMs
+      ) {
+        return globalCache.__secondChatStoreV2;
+      }
+
       const raw = fs.readFileSync(DB_FILE, "utf8");
       const parsed = JSON.parse(raw) as StoreState;
       if (parsed.users && Array.isArray(parsed.messages) && parsed.media) {
         globalCache.__secondChatStoreV2 = parsed;
+        globalCache.__secondChatStoreMtime = stat.mtimeMs;
         return parsed;
       }
     }
   } catch {
-    // Re-seed if file is unreadable
+    if (globalCache.__secondChatStoreV2) {
+      return globalCache.__secondChatStoreV2;
+    }
+  }
+
+  if (globalCache.__secondChatStoreV2) {
+    return globalCache.__secondChatStoreV2;
   }
 
   const fresh = createInitialState();
@@ -213,7 +225,11 @@ function saveState(state: StoreState) {
   globalCache.__secondChatStoreV2 = state;
   try {
     ensureDirs();
-    fs.writeFileSync(DB_FILE, JSON.stringify(state, null, 2), "utf8");
+    const tmpFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), "utf8");
+    fs.renameSync(tmpFile, DB_FILE);
+    const stat = fs.statSync(DB_FILE);
+    globalCache.__secondChatStoreMtime = stat.mtimeMs;
   } catch {
     // Keep in-memory state if disk write fails
   }

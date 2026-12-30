@@ -2,8 +2,11 @@
 
 import {
   ArrowLeft,
+  Ban,
   Camera,
+  Check,
   CheckCheck,
+  CircleDashed,
   Download,
   FileText,
   Film,
@@ -14,15 +17,20 @@ import {
   LogOut,
   MessageCircle,
   MessageSquarePlus,
+  Mic,
   Paperclip,
+  Pencil,
   Search,
   Send,
   ShieldCheck,
   Smile,
+  Trash2,
   UserPlus,
   X,
 } from "lucide-react";
 import { SecondChatCameraModal } from "@/components/SecondChatCameraModal";
+import { SecondChatProfileModal } from "@/components/SecondChatProfileModal";
+import { SecondChatStatusView } from "@/components/SecondChatStatusView";
 import {
   useCallback,
   useEffect,
@@ -40,10 +48,11 @@ interface PublicUser {
   bio: string;
   avatarColor: string;
   initials: string;
+  avatarMediaId?: string;
   createdAt: number;
 }
 
-type MediaCategory = "image" | "video" | "file";
+type MediaCategory = "image" | "video" | "audio" | "file";
 
 interface ChatMessage {
   id: string;
@@ -53,6 +62,8 @@ interface ChatMessage {
   timestamp: number;
   read: boolean;
   encrypted?: boolean;
+  edited?: boolean;
+  deletedForEveryone?: boolean;
   mediaId?: string;
   mediaType?: MediaCategory;
   mediaMime?: string;
@@ -125,6 +136,53 @@ function formatBytes(bytes?: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatRecordSeconds(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function pickSupportedAudioMime(): string {
+  if (typeof MediaRecorder === "undefined") return "audio/webm";
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) return mime;
+  }
+  return "audio/webm";
+}
+
+function UserAvatar({
+  user,
+  sizeClass = "h-10 w-10 text-sm",
+}: {
+  user?: PublicUser | null;
+  sizeClass?: string;
+}) {
+  const src = user?.avatarMediaId
+    ? `/api/secondchat/media/${user.avatarMediaId}`
+    : null;
+  return (
+    <div
+      className={[
+        sizeClass,
+        "flex shrink-0 items-center justify-center overflow-hidden rounded-full font-bold text-white",
+      ].join(" ")}
+      style={{ backgroundColor: user?.avatarColor ?? "#00a884" }}
+    >
+      {src ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={src}
+          alt={user?.displayName ?? "User"}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        user?.initials ?? "?"
+      )}
+    </div>
+  );
 }
 
 function PinDotsInput({
@@ -239,6 +297,24 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   );
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [showCamera, setShowCamera] = useState(false);
+
+  // Long-press action menu & edit message state
+  const [actionTarget, setActionTarget] = useState<ChatMessage | null>(null);
+  const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
+  const [mutatingMsg, setMutatingMsg] = useState(false);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pressStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Profile modal, sidebar tab (Chat / Status), and Voice Note recorder
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<"chats" | "status">("chats");
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const voiceDiscardRef = useRef(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -576,6 +652,101 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     composerRef.current?.focus();
   };
 
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    pressStartRef.current = null;
+  };
+
+  const handleBubblePointerDown = (
+    msg: ChatMessage,
+    clientX: number,
+    clientY: number
+  ) => {
+    cancelLongPress();
+    pressStartRef.current = { x: clientX, y: clientY };
+    longPressTimerRef.current = setTimeout(() => {
+      if (typeof navigator !== "undefined" && navigator.vibrate) {
+        try {
+          navigator.vibrate(25);
+        } catch {
+          // ignore
+        }
+      }
+      setActionTarget(msg);
+      cancelLongPress();
+    }, 480);
+  };
+
+  const handleBubblePointerMove = (clientX: number, clientY: number) => {
+    if (!pressStartRef.current) return;
+    const dx = Math.abs(clientX - pressStartRef.current.x);
+    const dy = Math.abs(clientY - pressStartRef.current.y);
+    if (dx > 10 || dy > 10) {
+      cancelLongPress();
+    }
+  };
+
+  const handleStartEdit = (msg: ChatMessage) => {
+    setActionTarget(null);
+    clearPendingFile();
+    setEditingMsg(msg);
+    setDraft(msg.text);
+    setTimeout(() => composerRef.current?.focus(), 60);
+  };
+
+  const handleCancelEdit = () => {
+    setEditingMsg(null);
+    setDraft("");
+  };
+
+  const handleDeleteMessage = async (
+    msg: ChatMessage,
+    scope: "me" | "everyone"
+  ) => {
+    if (mutatingMsg) return;
+    setMutatingMsg(true);
+    setActionTarget(null);
+    setErrorToast(null);
+    try {
+      const res = await fetch("/api/secondchat/messages", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: msg.id, scope }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorToast(data.error ?? "Gagal menghapus pesan.");
+        return;
+      }
+
+      reqSeqRef.current += 1;
+      recentSentRef.current.delete(msg.id);
+
+      if (scope === "me") {
+        setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      } else if (data.message) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === msg.id ? data.message : m))
+        );
+      }
+
+      if (editingMsg?.id === msg.id) {
+        setEditingMsg(null);
+        setDraft("");
+      }
+      if (activePeer) {
+        void fetchChatState(activePeer.username, true, false);
+      }
+    } catch {
+      setErrorToast("Koneksi terputus saat menghapus pesan.");
+    } finally {
+      setMutatingMsg(false);
+    }
+  };
+
   const handleSend = async () => {
     if (!currentUser || !activePeer || sending) return;
     const text = draft.trim();
@@ -586,6 +757,32 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     setShowEmoji(false);
 
     try {
+      // Edit existing message mode
+      if (editingMsg) {
+        const res = await fetch("/api/secondchat/messages", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: editingMsg.id, text }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok || !data.message) {
+          setErrorToast(data.error ?? "Gagal mengedit pesan.");
+          setSending(false);
+          return;
+        }
+        const updated: ChatMessage = data.message;
+        reqSeqRef.current += 1;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === updated.id ? updated : m))
+        );
+        setEditingMsg(null);
+        setDraft("");
+        void fetchChatState(activePeer.username, true, false);
+        composerRef.current?.focus();
+        setSending(false);
+        return;
+      }
+
       let confirmed: ChatMessage;
 
       if (pendingFile) {
@@ -665,9 +862,157 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   };
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Escape" && editingMsg) {
+      e.preventDefault();
+      handleCancelEdit();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
+    }
+  };
+
+  const cleanupVoice = () => {
+    if (voiceTimerRef.current) {
+      clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    if (voiceStreamRef.current) {
+      for (const track of voiceStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      voiceStreamRef.current = null;
+    }
+    voiceRecorderRef.current = null;
+    setIsRecordingVoice(false);
+    setVoiceSeconds(0);
+  };
+
+  const sendVoiceBlob = async (blob: Blob, mimeType: string) => {
+    if (!activePeer || blob.size === 0) return;
+    if (blob.size > MAX_UPLOAD_BYTES) {
+      setErrorToast("Pesan suara terlalu panjang (maks 4 MB).");
+      return;
+    }
+    const cleanMime = mimeType.split(";")[0] || "audio/webm";
+    const ext = cleanMime.includes("mp4")
+      ? "m4a"
+      : cleanMime.includes("ogg")
+      ? "ogg"
+      : "webm";
+    const file = new File([blob], `voice-${Date.now()}.${ext}`, {
+      type: cleanMime,
+    });
+
+    setSending(true);
+    setErrorToast(null);
+    try {
+      const formData = new FormData();
+      formData.append("to", activePeer.username);
+      formData.append("text", "");
+      formData.append("file", file);
+
+      const res = await fetch("/api/secondchat/upload", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.message) {
+        setErrorToast(data.error ?? "Gagal mengirim pesan suara.");
+        return;
+      }
+
+      const confirmed: ChatMessage = data.message;
+      reqSeqRef.current += 1;
+      recentSentRef.current.set(confirmed.id, {
+        message: confirmed,
+        sentAt: Date.now(),
+      });
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === confirmed.id)) return prev;
+        return [...prev, confirmed].sort((a, b) => a.timestamp - b.timestamp);
+      });
+      setThreads((prev) => {
+        const summary: ThreadSummary = {
+          peer: activePeer,
+          lastMessage: "",
+          lastMediaType: "audio",
+          lastFromMe: true,
+          lastRead: confirmed.read,
+          lastTimestamp: confirmed.timestamp,
+          unreadCount: 0,
+        };
+        const rest = prev.filter((t) => t.peer.username !== activePeer.username);
+        return [summary, ...rest].sort(
+          (a, b) => b.lastTimestamp - a.lastTimestamp
+        );
+      });
+    } catch {
+      setErrorToast("Koneksi terputus saat mengirim pesan suara.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleStartVoiceRecording = async () => {
+    if (isRecordingVoice || sending || !activePeer) return;
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices ||
+      !navigator.mediaDevices.getUserMedia
+    ) {
+      setErrorToast("Browser tidak mendukung perekaman suara.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = pickSupportedAudioMime();
+      const recorder = new MediaRecorder(stream, { mimeType });
+      voiceStreamRef.current = stream;
+      voiceRecorderRef.current = recorder;
+      voiceChunksRef.current = [];
+      voiceDiscardRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          voiceChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const shouldDiscard = voiceDiscardRef.current;
+        const blob = new Blob(voiceChunksRef.current, {
+          type: mimeType.split(";")[0] || "audio/webm",
+        });
+        cleanupVoice();
+        if (!shouldDiscard && blob.size > 0) {
+          void sendVoiceBlob(blob, mimeType);
+        }
+      };
+
+      recorder.start(250);
+      setIsRecordingVoice(true);
+      setVoiceSeconds(0);
+      voiceTimerRef.current = setInterval(() => {
+        setVoiceSeconds((prev) => prev + 1);
+      }, 1000);
+    } catch {
+      setErrorToast("Izin mikrofon ditolak atau mikrofon tidak ditemukan.");
+      cleanupVoice();
+    }
+  };
+
+  const handleStopVoiceRecording = (discard: boolean) => {
+    voiceDiscardRef.current = discard;
+    if (
+      voiceRecorderRef.current &&
+      voiceRecorderRef.current.state !== "inactive"
+    ) {
+      voiceRecorderRef.current.stop();
+    } else {
+      cleanupVoice();
     }
   };
 
@@ -1054,22 +1399,22 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         ].join(" ")}
       >
         <header className="flex h-[58px] items-center justify-between bg-[#202c33] px-3.5 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <div
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
-              style={{ backgroundColor: currentUser.avatarColor }}
-            >
-              {currentUser.initials}
-            </div>
+          <button
+            type="button"
+            onClick={() => setShowProfileModal(true)}
+            title="Edit profil, foto, nama & bio"
+            className="flex items-center gap-3 min-w-0 text-left hover:opacity-90 cursor-pointer"
+          >
+            <UserAvatar user={currentUser} sizeClass="h-9 w-9 text-sm" />
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold text-white">
                 {currentUser.displayName}
               </div>
               <div className="truncate text-[11px] text-[#00a884]">
-                @{currentUser.username}
+                @{currentUser.username} · Edit profil
               </div>
             </div>
-          </div>
+          </button>
 
           <div className="flex items-center gap-1">
             <button
@@ -1096,6 +1441,43 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
           </div>
         </header>
 
+        {/* Tab Switcher: Chat | Status */}
+        <div className="flex shrink-0 border-b border-[#202c33] bg-[#111b21] px-3 pt-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSidebarTab("chats")}
+            className={[
+              "flex flex-1 items-center justify-center gap-1.5 rounded-t-lg border-b-2 py-2 text-xs font-semibold transition cursor-pointer",
+              sidebarTab === "chats"
+                ? "border-[#00a884] text-[#00a884]"
+                : "border-transparent text-[#8696a0] hover:text-white",
+            ].join(" ")}
+          >
+            <MessageCircle className="h-3.5 w-3.5" />
+            <span>Chat</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarTab("status");
+              setShowNewChatPicker(false);
+            }}
+            className={[
+              "flex flex-1 items-center justify-center gap-1.5 rounded-t-lg border-b-2 py-2 text-xs font-semibold transition cursor-pointer",
+              sidebarTab === "status"
+                ? "border-[#00a884] text-[#00a884]"
+                : "border-transparent text-[#8696a0] hover:text-white",
+            ].join(" ")}
+          >
+            <CircleDashed className="h-3.5 w-3.5" />
+            <span>Status</span>
+          </button>
+        </div>
+
+        {sidebarTab === "status" ? (
+          <SecondChatStatusView currentUser={currentUser} />
+        ) : (
+          <>
         {/* Search Bar */}
         <div className="px-3 py-2.5 border-b border-[#202c33]">
           <div className="flex items-center gap-2.5 rounded-lg bg-[#202c33] px-3 py-1.5">
@@ -1208,6 +1590,8 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                   ? `Foto${t.lastMessage ? `: ${t.lastMessage}` : ""}`
                   : t.lastMediaType === "video"
                   ? `Video${t.lastMessage ? `: ${t.lastMessage}` : ""}`
+                  : t.lastMediaType === "audio"
+                  ? "Pesan suara"
                   : t.lastMediaType === "file"
                   ? `File${t.lastMessage ? `: ${t.lastMessage}` : ""}`
                   : t.lastMessage;
@@ -1225,12 +1609,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                     isSelected ? "bg-[#2a3942]" : "hover:bg-[#202c33]/80",
                   ].join(" ")}
                 >
-                  <div
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
-                    style={{ backgroundColor: t.peer.avatarColor }}
-                  >
-                    {t.peer.initials}
-                  </div>
+                  <UserAvatar user={t.peer} sizeClass="h-12 w-12 text-sm" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-[15px] font-medium text-[#e9edef]">
@@ -1261,6 +1640,9 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                         {t.lastMediaType === "video" && (
                           <Film className="h-3.5 w-3.5 shrink-0" />
                         )}
+                        {t.lastMediaType === "audio" && (
+                          <Mic className="h-3.5 w-3.5 shrink-0" />
+                        )}
                         {t.lastMediaType === "file" && (
                           <FileText className="h-3.5 w-3.5 shrink-0" />
                         )}
@@ -1278,6 +1660,8 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             })
           )}
         </div>
+          </>
+        )}
       </aside>
 
       {/* RIGHT PANEL: Empty Welcome State OR Active Chat */}
@@ -1338,12 +1722,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                 >
                   <ArrowLeft className="h-5 w-5" />
                 </button>
-                <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
-                  style={{ backgroundColor: activePeer.avatarColor }}
-                >
-                  {activePeer.initials}
-                </div>
+                <UserAvatar user={activePeer} sizeClass="h-10 w-10 text-sm" />
                 <div className="min-w-0">
                   <div className="truncate text-[15px] font-medium text-[#e9edef]">
                     {activePeer.displayName}
@@ -1410,13 +1789,45 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                       ].join(" ")}
                     >
                       <div
+                        onPointerDown={(e) =>
+                          handleBubblePointerDown(msg, e.clientX, e.clientY)
+                        }
+                        onPointerMove={(e) =>
+                          handleBubblePointerMove(e.clientX, e.clientY)
+                        }
+                        onPointerUp={cancelLongPress}
+                        onPointerCancel={cancelLongPress}
+                        onPointerLeave={cancelLongPress}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          cancelLongPress();
+                          setActionTarget(msg);
+                        }}
                         className={[
-                          "relative max-w-[84%] sm:max-w-[68%] rounded-xl px-2.5 py-2 text-[14px] leading-[19px] shadow-sm break-words",
-                          isMe
+                          "relative max-w-[84%] sm:max-w-[68%] rounded-xl px-2.5 py-2 text-[14px] leading-[19px] shadow-sm break-words select-none transition active:scale-[0.985]",
+                          msg.deletedForEveryone
+                            ? "bg-[#182229] text-[#8696a0] italic border border-[#2a3942]/60"
+                            : isMe
                             ? "bg-[#005c4b] text-[#e9edef] rounded-tr-none"
                             : "bg-[#202c33] text-[#e9edef] rounded-tl-none",
                         ].join(" ")}
                       >
+                        {msg.deletedForEveryone ? (
+                          <div className="flex items-end gap-3">
+                            <span className="inline-flex items-center gap-1.5 text-[13px]">
+                              <Ban className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                              <span>
+                                {isMe
+                                  ? "Anda menghapus pesan ini"
+                                  : "Pesan ini telah dihapus"}
+                              </span>
+                            </span>
+                            <span className="text-[10.5px] leading-none text-white/45 not-italic">
+                              {formatTimeWib(msg.timestamp)}
+                            </span>
+                          </div>
+                        ) : (
+                          <>
                         {mediaUrl && msg.mediaType === "image" && (
                           <button
                             type="button"
@@ -1440,6 +1851,20 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                               playsInline
                               preload="metadata"
                               className="max-h-[300px] w-full"
+                            />
+                          </div>
+                        )}
+
+                        {mediaUrl && msg.mediaType === "audio" && (
+                          <div className="mb-1 flex items-center gap-2 min-w-[210px] sm:min-w-[250px]">
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/25 text-[#00a884]">
+                              <Mic className="h-4 w-4" />
+                            </div>
+                            <audio
+                              src={mediaUrl}
+                              controls
+                              preload="metadata"
+                              className="h-8 w-full max-w-[220px]"
                             />
                           </div>
                         )}
@@ -1472,6 +1897,9 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                             </span>
                           )}
                           <span className="ml-auto inline-flex items-center gap-1 pt-0.5 text-[10.5px] leading-none text-white/60 select-none">
+                            {msg.edited && (
+                              <span className="italic opacity-80">diedit</span>
+                            )}
                             <span>{formatTimeWib(msg.timestamp)}</span>
                             {isMe && (
                               <CheckCheck
@@ -1483,6 +1911,8 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                             )}
                           </span>
                         </div>
+                          </>
+                        )}
                       </div>
                     </div>
                   );
@@ -1490,6 +1920,28 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
               )}
               <div ref={messagesEndRef} />
             </div>
+
+            {/* Edit Message Banner */}
+            {editingMsg && (
+              <div className="relative z-20 mx-2.5 mb-2 flex items-center gap-2.5 rounded-xl border border-[#00a884]/40 bg-[#182229] px-3 py-2 shadow-lg">
+                <Pencil className="h-4 w-4 shrink-0 text-[#00a884]" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-semibold text-[#00a884]">
+                    Edit pesan
+                  </div>
+                  <div className="truncate text-xs text-[#aebac1]">
+                    {editingMsg.text}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#8696a0] hover:bg-white/10 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
 
             {/* Pending Media Preview */}
             {pendingFile && (
@@ -1570,6 +2022,34 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
 
             {/* Composer */}
             <footer className="relative z-10 flex w-full min-w-0 shrink-0 items-end gap-0.5 sm:gap-2 bg-[#202c33] px-1.5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-2.5">
+              {isRecordingVoice ? (
+                <div className="flex h-[40px] w-full items-center justify-between gap-2 px-1">
+                  <button
+                    type="button"
+                    onClick={() => handleStopVoiceRecording(true)}
+                    title="Batalkan rekaman"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-500/15 text-red-400 hover:bg-red-500/25 cursor-pointer"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                  <div className="flex flex-1 items-center justify-center gap-2 text-sm font-mono text-white">
+                    <span className="h-2.5 w-2.5 rounded-full bg-red-500 animate-pulse" />
+                    <span>{formatRecordSeconds(voiceSeconds)}</span>
+                    <span className="text-xs font-sans text-[#8696a0]">
+                      Merekam suara...
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleStopVoiceRecording(false)}
+                    title="Kirim pesan suara"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#00a884] text-[#111b21] hover:bg-[#06cf9c] cursor-pointer"
+                  >
+                    <Send className="h-4 w-4 translate-x-[-1px]" />
+                  </button>
+                </div>
+              ) : (
+                <>
               <button
                 type="button"
                 onClick={() => setShowEmoji((v) => !v)}
@@ -1582,14 +2062,14 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip"
+                accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip"
                 onChange={handleFileChange}
                 className="hidden"
               />
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                title="Kirim Gambar, Video, atau File (maks 4 MB)"
+                title="Kirim Gambar, Video, Audio, atau File (maks 4 MB)"
                 className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
               >
                 <Paperclip className="h-5 w-5" />
@@ -1615,23 +2095,125 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                 className="min-w-0 max-h-28 min-h-[38px] sm:min-h-[42px] flex-1 resize-none rounded-lg bg-[#2a3942] px-3 py-2 text-base sm:text-[14px] text-[#e9edef] placeholder-[#8696a0] outline-none"
               />
 
-              <button
-                type="button"
-                onClick={() => void handleSend()}
-                disabled={(!draft.trim() && !pendingFile) || sending}
-                title="Kirim"
-                className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full bg-[#00a884] text-[#111b21] transition hover:bg-[#06cf9c] disabled:bg-[#2a3942] disabled:text-[#8696a0] cursor-pointer"
-              >
-                {sending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4 translate-x-[-1px]" />
-                )}
-              </button>
+              {draft.trim() || pendingFile || editingMsg ? (
+                <button
+                  type="button"
+                  onClick={() => void handleSend()}
+                  disabled={(!draft.trim() && !pendingFile) || sending}
+                  title={editingMsg ? "Simpan perubahan" : "Kirim"}
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full bg-[#00a884] text-[#111b21] transition hover:bg-[#06cf9c] disabled:bg-[#2a3942] disabled:text-[#8696a0] cursor-pointer"
+                >
+                  {sending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : editingMsg ? (
+                    <Check className="h-4 w-4" />
+                  ) : (
+                    <Send className="h-4 w-4 translate-x-[-1px]" />
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleStartVoiceRecording()}
+                  disabled={sending}
+                  title="Rekam pesan suara"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full bg-[#00a884] text-[#111b21] transition hover:bg-[#06cf9c] disabled:opacity-40 cursor-pointer"
+                >
+                  <Mic className="h-4.5 w-4.5" />
+                </button>
+              )}
+                </>
+              )}
             </footer>
           </>
         )}
       </main>
+
+      {/* Long-press / Context Message Action Sheet */}
+      {actionTarget && (
+        <div
+          onClick={() => setActionTarget(null)}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-3 sm:p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs overflow-hidden rounded-2xl border border-[#2a3942] bg-[#202c33] shadow-2xl"
+          >
+            <div className="border-b border-[#2a3942] px-4 py-3">
+              <div className="truncate text-xs text-[#aebac1]">
+                {actionTarget.deletedForEveryone
+                  ? "Pesan telah dihapus"
+                  : actionTarget.text ||
+                    (actionTarget.mediaType === "image"
+                      ? "Foto"
+                      : actionTarget.mediaType === "video"
+                      ? "Video"
+                      : actionTarget.mediaName || "Lampiran")}
+              </div>
+            </div>
+
+            <div className="flex flex-col py-1">
+              {actionTarget.from === currentUser.username &&
+                !actionTarget.deletedForEveryone && (
+                  <button
+                    type="button"
+                    onClick={() => handleStartEdit(actionTarget)}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-[#e9edef] transition hover:bg-white/5 cursor-pointer"
+                  >
+                    <Pencil className="h-4 w-4 text-[#00a884]" />
+                    <span>Edit pesan</span>
+                  </button>
+                )}
+
+              <button
+                type="button"
+                disabled={mutatingMsg}
+                onClick={() => void handleDeleteMessage(actionTarget, "me")}
+                className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-[#e9edef] transition hover:bg-white/5 cursor-pointer"
+              >
+                <Trash2 className="h-4 w-4 text-[#aebac1]" />
+                <span>Hapus untuk saya</span>
+              </button>
+
+              {actionTarget.from === currentUser.username &&
+                !actionTarget.deletedForEveryone && (
+                  <button
+                    type="button"
+                    disabled={mutatingMsg}
+                    onClick={() =>
+                      void handleDeleteMessage(actionTarget, "everyone")
+                    }
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-red-400 transition hover:bg-red-500/10 cursor-pointer"
+                  >
+                    <Ban className="h-4 w-4 text-red-400" />
+                    <span>Hapus untuk semua</span>
+                  </button>
+                )}
+            </div>
+
+            <div className="border-t border-[#2a3942]">
+              <button
+                type="button"
+                onClick={() => setActionTarget(null)}
+                className="w-full py-3 text-center text-xs font-semibold tracking-wide text-[#8696a0] transition hover:bg-white/5 hover:text-white cursor-pointer"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Profile Modal */}
+      <SecondChatProfileModal
+        open={showProfileModal}
+        user={currentUser}
+        onClose={() => setShowProfileModal(false)}
+        onUpdated={(updated) => {
+          setCurrentUser(updated);
+          void fetchUsers();
+        }}
+      />
 
       {/* Camera Capture Modal (Photo & Video) */}
       <SecondChatCameraModal

@@ -22,6 +22,17 @@ const VIDEO_MIMES = new Set([
   "video/quicktime",
 ]);
 
+const AUDIO_MIMES = new Set([
+  "audio/webm",
+  "audio/mp4",
+  "audio/ogg",
+  "audio/mpeg",
+  "audio/wav",
+  "audio/aac",
+  "audio/x-m4a",
+  "audio/m4a",
+]);
+
 const ALLOWED_DOC_MIMES = new Set([
   "application/pdf",
   "text/plain",
@@ -85,12 +96,17 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const rawMime = (file.type || "application/octet-stream").toLowerCase();
+  const rawMime = (file.type || "application/octet-stream")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
   let mediaType: MediaCategory | null = null;
   if (IMAGE_MIMES.has(rawMime)) {
     mediaType = "image";
   } else if (VIDEO_MIMES.has(rawMime)) {
     mediaType = "video";
+  } else if (AUDIO_MIMES.has(rawMime) || /\.(webm|m4a|mp3|ogg|wav|aac)$/i.test(file.name)) {
+    mediaType = "audio";
   } else if (ALLOWED_DOC_MIMES.has(rawMime)) {
     mediaType = "file";
   } else if (/\.(pdf|txt|doc|docx|xls|xlsx|ppt|pptx|zip)$/i.test(file.name)) {

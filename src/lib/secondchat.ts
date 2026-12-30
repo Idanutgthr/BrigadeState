@@ -22,6 +22,7 @@ export interface SecondChatPublicUser {
   bio: string;
   avatarColor: string;
   initials: string;
+  avatarMediaId?: string;
   createdAt: number;
 }
 
@@ -29,7 +30,7 @@ interface StoredUser extends SecondChatPublicUser {
   pinHash: string;
 }
 
-export type MediaCategory = "image" | "video" | "file";
+export type MediaCategory = "image" | "video" | "audio" | "file";
 
 export interface SecondChatMessage {
   id: string;
@@ -39,6 +40,8 @@ export interface SecondChatMessage {
   timestamp: number;
   read: boolean;
   encrypted: true;
+  edited?: boolean;
+  deletedForEveryone?: boolean;
   mediaId?: string;
   mediaType?: MediaCategory;
   mediaMime?: string;
@@ -53,6 +56,9 @@ interface StoredMessage {
   cipherText: string; // AES-256-GCM encrypted
   timestamp: number;
   read: boolean;
+  edited?: boolean;
+  deletedFor?: string[];
+  deletedForEveryone?: boolean;
   mediaId?: string;
   mediaType?: MediaCategory;
   mediaMime?: string;
@@ -70,13 +76,42 @@ interface MediaMeta {
   createdAt: number;
   owner: string;
   recipient: string;
+  isShared?: boolean; // true for profile avatars & 24h statuses
   blobUrl?: string;
+}
+
+export interface SecondChatStatus {
+  id: string;
+  username: string;
+  text: string;
+  bgColor?: string;
+  mediaId?: string;
+  mediaType?: "image" | "video";
+  mediaMime?: string;
+  createdAt: number;
+  expiresAt: number;
+  viewedBy: string[];
+  user?: SecondChatPublicUser;
+}
+
+interface StoredStatus {
+  id: string;
+  username: string;
+  cipherText: string;
+  bgColor?: string;
+  mediaId?: string;
+  mediaType?: "image" | "video";
+  mediaMime?: string;
+  createdAt: number;
+  expiresAt: number;
+  viewedBy: string[];
 }
 
 interface StoreState {
   users: Record<string, StoredUser>;
   messages: StoredMessage[];
   media: Record<string, MediaMeta>;
+  statuses?: StoredStatus[];
 }
 
 export interface ChatThreadSummary {
@@ -157,6 +192,7 @@ function toPublicUser(user: StoredUser): SecondChatPublicUser {
     bio: user.bio,
     avatarColor: user.avatarColor,
     initials: user.initials,
+    avatarMediaId: user.avatarMediaId,
     createdAt: user.createdAt,
   };
 }
@@ -194,6 +230,7 @@ function createInitialState(): StoreState {
     },
     messages: [],
     media: {},
+    statuses: [],
   };
 }
 
@@ -406,6 +443,18 @@ export async function createSecondChatUser(input: {
 }
 
 function decryptStoredMessage(msg: StoredMessage): SecondChatMessage {
+  if (msg.deletedForEveryone) {
+    return {
+      id: msg.id,
+      from: msg.from,
+      to: msg.to,
+      text: "",
+      timestamp: msg.timestamp,
+      read: msg.read,
+      encrypted: true,
+      deletedForEveryone: true,
+    };
+  }
   const key = deriveConversationKey(msg.from, msg.to);
   return {
     id: msg.id,
@@ -415,6 +464,8 @@ function decryptStoredMessage(msg: StoredMessage): SecondChatMessage {
     timestamp: msg.timestamp,
     read: msg.read,
     encrypted: true,
+    edited: msg.edited,
+    deletedForEveryone: false,
     mediaId: msg.mediaId,
     mediaType: msg.mediaType,
     mediaMime: msg.mediaMime,
@@ -436,6 +487,7 @@ export async function getChatThreads(
 
   for (const msg of state.messages) {
     if (msg.from !== username && msg.to !== username) continue;
+    if (msg.deletedFor?.includes(username)) continue;
     const peerName = msg.from === username ? msg.to : msg.from;
     const existing = threadMap.get(peerName);
     const isUnreadIncoming = msg.to === username && !msg.read;
@@ -490,8 +542,9 @@ export async function getConversationWithPeer(
   const messages = state.messages
     .filter(
       (m) =>
-        (m.from === meUsername && m.to === peerUsername) ||
-        (m.from === peerUsername && m.to === meUsername)
+        ((m.from === meUsername && m.to === peerUsername) ||
+          (m.from === peerUsername && m.to === meUsername)) &&
+        !m.deletedFor?.includes(meUsername)
     )
     .sort((a, b) => a.timestamp - b.timestamp)
     .map(decryptStoredMessage);
@@ -567,6 +620,88 @@ export async function addEncryptedMessage(input: {
   await saveStateAsync(state);
 
   return { ok: true, message: decryptStoredMessage(stored) };
+}
+
+export async function editEncryptedMessage(input: {
+  id: string;
+  actor: string;
+  newText: string;
+}): Promise<
+  { ok: true; message: SecondChatMessage } | { ok: false; error: string }
+> {
+  const cleanText = input.newText.trim().slice(0, 4096);
+  if (!cleanText) {
+    return { ok: false, error: "Pesan tidak boleh kosong." };
+  }
+
+  const state = await loadStateAsync();
+  const target = state.messages.find((m) => m.id === input.id);
+  if (!target) {
+    return { ok: false, error: "Pesan tidak ditemukan." };
+  }
+  if (target.from !== input.actor) {
+    return { ok: false, error: "Anda hanya bisa mengedit pesan sendiri." };
+  }
+  if (target.deletedForEveryone) {
+    return { ok: false, error: "Pesan yang sudah dihapus tidak bisa diedit." };
+  }
+
+  const key = deriveConversationKey(target.from, target.to);
+  target.cipherText = encryptText(cleanText, key);
+  target.edited = true;
+  await saveStateAsync(state);
+
+  return { ok: true, message: decryptStoredMessage(target) };
+}
+
+export async function deleteMessage(input: {
+  id: string;
+  actor: string;
+  scope: "me" | "everyone";
+}): Promise<
+  | { ok: true; deletedForEveryone: boolean; message?: SecondChatMessage }
+  | { ok: false; error: string }
+> {
+  const state = await loadStateAsync();
+  const target = state.messages.find((m) => m.id === input.id);
+  if (!target) {
+    return { ok: false, error: "Pesan tidak ditemukan." };
+  }
+
+  if (target.from !== input.actor && target.to !== input.actor) {
+    return { ok: false, error: "Tidak memiliki akses ke pesan ini." };
+  }
+
+  if (input.scope === "everyone") {
+    if (target.from !== input.actor) {
+      return {
+        ok: false,
+        error: "Hanya pengirim yang bisa menghapus pesan untuk semua.",
+      };
+    }
+    const key = deriveConversationKey(target.from, target.to);
+    target.cipherText = encryptText("", key);
+    target.deletedForEveryone = true;
+    target.edited = false;
+    delete target.mediaId;
+    delete target.mediaType;
+    delete target.mediaMime;
+    delete target.encryptedMediaName;
+    delete target.mediaSize;
+    await saveStateAsync(state);
+    return {
+      ok: true,
+      deletedForEveryone: true,
+      message: decryptStoredMessage(target),
+    };
+  }
+
+  // Delete for me only
+  const current = new Set(target.deletedFor ?? []);
+  current.add(input.actor);
+  target.deletedFor = Array.from(current);
+  await saveStateAsync(state);
+  return { ok: true, deletedForEveryone: false };
 }
 
 export async function saveEncryptedMediaAndMessage(input: {
@@ -759,8 +894,12 @@ export async function getDecryptedMediaForUser(
   const meta = state.media[id];
   if (!meta) return null;
 
-  // Only sender or recipient can decrypt and read this media
-  if (meta.owner !== requester && meta.recipient !== requester) {
+  // Allow any authenticated SecondChat user to view shared media (avatars & statuses)
+  if (
+    !meta.isShared &&
+    meta.owner !== requester &&
+    meta.recipient !== requester
+  ) {
     return null;
   }
 
@@ -803,4 +942,266 @@ export async function getDecryptedMediaForUser(
   } catch {
     return null;
   }
+}
+
+/* ==================== PROFILE UPDATE ==================== */
+
+export async function updateUserProfile(input: {
+  username: string;
+  displayName?: string;
+  bio?: string;
+  avatarBuffer?: Buffer;
+  avatarMime?: string;
+  avatarFileName?: string;
+}): Promise<
+  { ok: true; user: SecondChatPublicUser } | { ok: false; error: string }
+> {
+  const state = await loadStateAsync();
+  const user = state.users[input.username];
+  if (!user) {
+    return { ok: false, error: "Pengguna tidak ditemukan." };
+  }
+
+  if (typeof input.displayName === "string") {
+    const trimmed = input.displayName.trim().slice(0, 40);
+    if (trimmed.length < 1) {
+      return { ok: false, error: "Nama tampilan tidak boleh kosong." };
+    }
+    user.displayName = trimmed;
+    user.initials = getInitials(trimmed);
+  }
+
+  if (typeof input.bio === "string") {
+    user.bio = input.bio.trim().slice(0, 120) || "Brigade State";
+  }
+
+  if (input.avatarBuffer && input.avatarMime) {
+    const id = crypto.randomUUID();
+    const safeName =
+      (input.avatarFileName ?? "avatar.jpg")
+        .replace(/[^a-zA-Z0-9._-]/g, "_")
+        .slice(0, 60) || "avatar.jpg";
+    const mediaKey = deriveMediaKey(id);
+    const encryptedPayload = encryptBuffer(input.avatarBuffer, mediaKey);
+
+    let blobUrl: string | undefined;
+    if (USE_VERCEL_BLOB) {
+      const uploaded = await put(
+        `${BLOB_MEDIA_PREFIX}${id}.enc`,
+        encryptedPayload,
+        {
+          access: "public",
+          contentType: "application/octet-stream",
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          cacheControlMaxAge: 60 * 60 * 24 * 30,
+        }
+      );
+      blobUrl = uploaded.url;
+    } else {
+      try {
+        ensureDirs();
+        fs.writeFileSync(path.join(MEDIA_DIR, `${id}.enc`), encryptedPayload);
+      } catch {
+        // keep in memory
+      }
+    }
+
+    encryptedBuffers.set(id, encryptedPayload);
+
+    state.media[id] = {
+      id,
+      mimeType: input.avatarMime,
+      encryptedFileName: encryptText(safeName, mediaKey),
+      mediaType: "image",
+      size: input.avatarBuffer.length,
+      encryptedSize: encryptedPayload.length,
+      createdAt: Date.now(),
+      owner: input.username,
+      recipient: "*",
+      isShared: true,
+      blobUrl,
+    };
+
+    user.avatarMediaId = id;
+  }
+
+  state.users[input.username] = user;
+  await saveStateAsync(state);
+  return { ok: true, user: toPublicUser(user) };
+}
+
+/* ==================== 24H STATUS (WHATSAPP-STYLE) ==================== */
+
+const STATUS_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+function deriveStatusKey(statusId: string): Buffer {
+  return deriveMediaKey(`status:${statusId}`);
+}
+
+export async function listActiveStatuses(): Promise<SecondChatStatus[]> {
+  const state = await loadStateAsync();
+  const now = Date.now();
+  const rawList = (state.statuses ?? []).filter((s) => s.expiresAt > now);
+
+  return rawList
+    .map((s) => {
+      const u = state.users[s.username];
+      return {
+        id: s.id,
+        username: s.username,
+        text: decryptText(s.cipherText, deriveStatusKey(s.id)),
+        bgColor: s.bgColor,
+        mediaId: s.mediaId,
+        mediaType: s.mediaType,
+        mediaMime: s.mediaMime,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+        viewedBy: s.viewedBy ?? [],
+        user: u ? toPublicUser(u) : undefined,
+      };
+    })
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function createStatus(input: {
+  username: string;
+  text: string;
+  bgColor?: string;
+  mediaBuffer?: Buffer;
+  mediaMime?: string;
+  mediaFileName?: string;
+  mediaType?: "image" | "video";
+}): Promise<
+  { ok: true; status: SecondChatStatus } | { ok: false; error: string }
+> {
+  const state = await loadStateAsync();
+  const user = state.users[input.username];
+  if (!user) {
+    return { ok: false, error: "Pengguna tidak ditemukan." };
+  }
+
+  const cleanText = input.text.trim().slice(0, 700);
+  if (!cleanText && !input.mediaBuffer) {
+    return { ok: false, error: "Isi teks atau lampirkan foto/video status." };
+  }
+
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  let mediaId: string | undefined;
+
+  if (input.mediaBuffer && input.mediaMime && input.mediaType) {
+    const mId = crypto.randomUUID();
+    const safeName =
+      (input.mediaFileName ?? input.mediaType)
+        .replace(/[^a-zA-Z0-9._-]/g, "_")
+        .slice(0, 60) || input.mediaType;
+    const mediaKey = deriveMediaKey(mId);
+    const encryptedPayload = encryptBuffer(input.mediaBuffer, mediaKey);
+
+    let blobUrl: string | undefined;
+    if (USE_VERCEL_BLOB) {
+      const uploaded = await put(
+        `${BLOB_MEDIA_PREFIX}${mId}.enc`,
+        encryptedPayload,
+        {
+          access: "public",
+          contentType: "application/octet-stream",
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          cacheControlMaxAge: 60 * 60 * 24,
+        }
+      );
+      blobUrl = uploaded.url;
+    } else {
+      try {
+        ensureDirs();
+        fs.writeFileSync(path.join(MEDIA_DIR, `${mId}.enc`), encryptedPayload);
+      } catch {
+        // keep in memory
+      }
+    }
+
+    encryptedBuffers.set(mId, encryptedPayload);
+
+    state.media[mId] = {
+      id: mId,
+      mimeType: input.mediaMime,
+      encryptedFileName: encryptText(safeName, mediaKey),
+      mediaType: input.mediaType,
+      size: input.mediaBuffer.length,
+      encryptedSize: encryptedPayload.length,
+      createdAt: now,
+      owner: input.username,
+      recipient: "*",
+      isShared: true,
+      blobUrl,
+    };
+
+    mediaId = mId;
+  }
+
+  const stored: StoredStatus = {
+    id,
+    username: input.username,
+    cipherText: encryptText(cleanText, deriveStatusKey(id)),
+    bgColor: input.bgColor || "#005c4b",
+    mediaId,
+    mediaType: input.mediaType,
+    mediaMime: input.mediaMime,
+    createdAt: now,
+    expiresAt: now + STATUS_TTL_MS,
+    viewedBy: [],
+  };
+
+  state.statuses = (state.statuses ?? []).filter((s) => s.expiresAt > now);
+  state.statuses.push(stored);
+  await saveStateAsync(state);
+
+  return {
+    ok: true,
+    status: {
+      id: stored.id,
+      username: stored.username,
+      text: cleanText,
+      bgColor: stored.bgColor,
+      mediaId: stored.mediaId,
+      mediaType: stored.mediaType,
+      mediaMime: stored.mediaMime,
+      createdAt: stored.createdAt,
+      expiresAt: stored.expiresAt,
+      viewedBy: [],
+      user: toPublicUser(user),
+    },
+  };
+}
+
+export async function markStatusViewed(
+  statusId: string,
+  viewer: string
+): Promise<void> {
+  const state = await loadStateAsync();
+  const target = (state.statuses ?? []).find((s) => s.id === statusId);
+  if (!target || target.username === viewer) return;
+  if (target.viewedBy.includes(viewer)) return;
+  target.viewedBy.push(viewer);
+  await saveStateAsync(state);
+}
+
+export async function deleteStatus(
+  statusId: string,
+  actor: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const state = await loadStateAsync();
+  const idx = (state.statuses ?? []).findIndex((s) => s.id === statusId);
+  if (idx === -1) {
+    return { ok: false, error: "Status tidak ditemukan." };
+  }
+  const target = state.statuses![idx];
+  if (target.username !== actor) {
+    return { ok: false, error: "Hanya pemilik yang bisa menghapus status." };
+  }
+  state.statuses!.splice(idx, 1);
+  await saveStateAsync(state);
+  return { ok: true };
 }

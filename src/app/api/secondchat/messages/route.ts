@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireBrigadeAuth } from "@/lib/openwa";
 import {
   addEncryptedMessage,
+  deleteMessage,
+  editEncryptedMessage,
   getAuthenticatedSecondChatUser,
   getChatThreads,
   getConversationWithPeer,
@@ -122,6 +124,106 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json(
     { ok: true, message: result.message },
+    { status: 200, headers: { "Cache-Control": "no-store" } }
+  );
+}
+
+export async function PATCH(request: NextRequest) {
+  if (!requireBrigadeAuth(request)) {
+    return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const me = await getAuthenticatedSecondChatUser(request);
+  if (!me) {
+    return NextResponse.json(
+      { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
+      { status: 401 }
+    );
+  }
+
+  let body: { id?: string; text?: string };
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ ok: false, error: "INVALID_JSON" }, { status: 400 });
+  }
+
+  const id = (body.id ?? "").trim();
+  const text = (body.text ?? "").trim();
+  if (!id || !text) {
+    return NextResponse.json(
+      { ok: false, error: "ID pesan dan teks baru wajib diisi." },
+      { status: 400 }
+    );
+  }
+
+  const result = await editEncryptedMessage({
+    id,
+    actor: me.username,
+    newText: text,
+  });
+
+  if (!result.ok) {
+    return NextResponse.json(
+      { ok: false, error: result.error },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  return NextResponse.json(
+    { ok: true, message: result.message },
+    { status: 200, headers: { "Cache-Control": "no-store" } }
+  );
+}
+
+export async function DELETE(request: NextRequest) {
+  if (!requireBrigadeAuth(request)) {
+    return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const me = await getAuthenticatedSecondChatUser(request);
+  if (!me) {
+    return NextResponse.json(
+      { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
+      { status: 401 }
+    );
+  }
+
+  let body: { id?: string; scope?: "me" | "everyone" };
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ ok: false, error: "INVALID_JSON" }, { status: 400 });
+  }
+
+  const id = (body.id ?? "").trim();
+  const scope = body.scope === "everyone" ? "everyone" : "me";
+  if (!id) {
+    return NextResponse.json(
+      { ok: false, error: "ID pesan wajib diisi." },
+      { status: 400 }
+    );
+  }
+
+  const result = await deleteMessage({
+    id,
+    actor: me.username,
+    scope,
+  });
+
+  if (!result.ok) {
+    return NextResponse.json(
+      { ok: false, error: result.error },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  return NextResponse.json(
+    {
+      ok: true,
+      deletedForEveryone: result.deletedForEveryone,
+      message: result.message,
+    },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
 }

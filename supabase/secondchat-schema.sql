@@ -80,3 +80,9 @@ alter table public.sc_users enable row level security;
 alter table public.sc_media enable row level security;
 alter table public.sc_messages enable row level security;
 alter table public.sc_statuses enable row level security;
+
+-- Ensure service_role has full access to all tables
+grant all on table public.sc_users to service_role;
+grant all on table public.sc_media to service_role;
+grant all on table public.sc_messages to service_role;
+grant all on table public.sc_statuses to service_role;

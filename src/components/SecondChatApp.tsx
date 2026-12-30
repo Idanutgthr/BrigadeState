@@ -674,8 +674,8 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     return (
       <div
         className={[
-          "relative flex w-full items-center justify-center overflow-hidden bg-[#0b141a] text-[#e9edef] font-sans p-4 sm:p-6",
-          embedded ? "h-full" : "h-screen",
+          "relative flex w-full items-center justify-center overflow-y-auto bg-[#0b141a] text-[#e9edef] font-sans p-3.5 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))]",
+          embedded ? "h-full" : "h-[100dvh]",
         ].join(" ")}
       >
         {/* Subtle dark dot pattern */}
@@ -690,7 +690,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
           }}
         />
 
-        <div className="relative z-10 flex w-full max-w-md max-h-[92%] flex-col rounded-2xl border border-[#2a3942] bg-[#111b21]/95 p-6 sm:p-7 shadow-2xl overflow-hidden">
+        <div className="relative z-10 flex w-full max-w-md max-h-[96%] flex-col rounded-2xl border border-[#2a3942] bg-[#111b21]/95 p-5 sm:p-7 shadow-2xl overflow-y-auto">
           {/* Header */}
           <div className="flex items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-3">
@@ -979,8 +979,8 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   return (
     <div
       className={[
-        "relative flex w-full overflow-hidden bg-[#111b21] text-[#e9edef] font-sans",
-        embedded ? "h-full" : "h-screen",
+        "relative flex w-full min-h-0 overflow-hidden bg-[#111b21] text-[#e9edef] font-sans",
+        embedded ? "h-full" : "h-[100dvh]",
       ].join(" ")}
     >
       {/* LEFT SIDEBAR: Chat History + New Chat Picker */}
@@ -1298,7 +1298,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             </header>
 
             {/* Messages Area */}
-            <div className="relative z-10 flex-1 overflow-y-auto px-4 py-4 sm:px-8 md:px-12 space-y-1.5">
+            <div className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 sm:px-8 md:px-12 space-y-1.5">
               {/* Encryption Notice Banner */}
               <div className="flex justify-center pb-2">
                 <div className="inline-flex max-w-md items-center gap-2 rounded-lg bg-[#182229] px-3.5 py-2 text-center text-[11px] text-[#ffd279] shadow">
@@ -1506,7 +1506,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             )}
 
             {/* Composer */}
-            <footer className="relative z-10 flex items-end gap-1.5 sm:gap-2 bg-[#202c33] px-2.5 py-2.5 sm:px-4">
+            <footer className="relative z-10 flex shrink-0 items-end gap-1 sm:gap-2 bg-[#202c33] px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-2.5">
               <button
                 type="button"
                 onClick={() => setShowEmoji((v) => !v)}
@@ -1549,7 +1549,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                 placeholder={
                   pendingFile ? "Tambahkan keterangan..." : "Ketik pesan terenkripsi"
                 }
-                className="max-h-28 min-h-[42px] flex-1 resize-none rounded-lg bg-[#2a3942] px-4 py-2.5 text-[14px] text-[#e9edef] placeholder-[#8696a0] outline-none"
+                className="max-h-28 min-h-[40px] flex-1 resize-none rounded-lg bg-[#2a3942] px-3 py-2 text-base sm:text-[14px] text-[#e9edef] placeholder-[#8696a0] outline-none"
               />
 
               <button

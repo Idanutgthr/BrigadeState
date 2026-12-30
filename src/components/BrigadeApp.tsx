@@ -586,10 +586,10 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
             exit={{ opacity: 0, transition: { duration: 0.35 } }}
             transition={{ duration: 0.5, ease: EASE_ELEGANT }}
             className={[
-              "relative z-10 flex w-full flex-col justify-between",
+              "relative z-10 flex w-full flex-col justify-between overflow-hidden",
               activeApp
-                ? "h-screen px-4 py-4 sm:px-8 sm:py-5 md:px-10 md:py-6"
-                : "min-h-screen px-6 py-8 sm:px-10 sm:py-10 md:px-16 md:py-12",
+                ? "h-[100dvh] px-0 pt-[env(safe-area-inset-top)] pb-0 sm:px-6 sm:py-4 md:px-10 md:py-6"
+                : "min-h-[100dvh] px-6 py-8 sm:px-10 sm:py-10 md:px-16 md:py-12",
             ].join(" ")}
           >
             {/* Header Bar (adapts to mockup when an app is open inside Brigade State) */}
@@ -599,21 +599,21 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                 initial={{ opacity: 0, y: -10 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.45, ease: EASE_ELEGANT }}
-                className="flex w-full shrink-0 items-center justify-between pb-3 sm:pb-4"
+                className="flex w-full shrink-0 items-center justify-between px-3.5 py-2.5 sm:px-0 sm:pt-0 sm:pb-4 bg-black/80 sm:bg-transparent"
               >
-                <h1 className="font-sans text-lg sm:text-2xl md:text-[1.95rem] font-bold tracking-[0.06em] text-white uppercase">
+                <h1 className="font-sans text-sm sm:text-2xl md:text-[1.95rem] font-bold tracking-[0.08em] text-white uppercase">
                   BRIGADE STATE
                 </h1>
 
-                <div className="flex items-center gap-3 sm:gap-5">
-                  <span className="font-sans text-lg sm:text-2xl md:text-[1.95rem] font-bold tracking-[-0.02em] text-white tabular-nums">
+                <div className="flex items-center gap-2.5 sm:gap-5">
+                  <span className="font-sans text-sm sm:text-2xl md:text-[1.95rem] font-bold tracking-[-0.02em] text-white tabular-nums">
                     {clock.time}
                   </span>
                   <button
                     type="button"
                     onClick={() => setActiveApp(null)}
                     aria-label="Kembali ke Beranda Brigade State"
-                    className="group inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 text-xs font-sans font-semibold tracking-[0.06em] text-white uppercase backdrop-blur-md transition hover:border-white/45 hover:bg-white/20 cursor-pointer"
+                    className="group inline-flex items-center gap-1 rounded-full border border-white/20 bg-white/10 px-2.5 py-1 sm:px-3.5 sm:py-1.5 text-[11px] sm:text-xs font-sans font-semibold tracking-[0.06em] text-white uppercase backdrop-blur-md transition hover:border-white/45 hover:bg-white/20 cursor-pointer"
                   >
                     <ArrowLeft className="h-3.5 w-3.5 transition-transform duration-200 group-hover:-translate-x-0.5" />
                     <span>Kembali</span>
@@ -656,7 +656,7 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 14, scale: 0.985 }}
                   transition={{ duration: 0.4, ease: EASE_ELEGANT }}
-                  className="relative flex-1 min-h-0 w-full overflow-hidden rounded-[22px] sm:rounded-[28px] border-[6px] sm:border-[10px] border-[#2c2c2e]/85 bg-[#111b21] shadow-[0_28px_90px_rgba(0,0,0,0.85)]"
+                  className="relative flex-1 min-h-0 w-full overflow-hidden rounded-none sm:rounded-[28px] border-0 sm:border-[10px] sm:border-[#2c2c2e]/85 bg-[#111b21] shadow-none sm:shadow-[0_28px_90px_rgba(0,0,0,0.85)]"
                 >
                   {activeApp === "whatsapp" ? (
                     <WhatsAppApp

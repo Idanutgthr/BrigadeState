@@ -29,7 +29,8 @@ export async function GET(request: NextRequest) {
     .trim()
     .toLowerCase();
 
-  const users = listPublicUsers().filter((u) => {
+  const allUsers = await listPublicUsers();
+  const users = allUsers.filter((u) => {
     if (!query) return true;
     return (
       u.username.toLowerCase().includes(query) ||
@@ -117,7 +118,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = createSecondChatUser({
+    const result = await createSecondChatUser({
       username: body.username ?? "",
       displayName: body.displayName ?? "",
       pin: (body.pin ?? "").trim(),

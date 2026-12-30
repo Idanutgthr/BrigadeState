@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const user = getAuthenticatedSecondChatUser(request);
+  const user = await getAuthenticatedSecondChatUser(request);
   return NextResponse.json(
     { ok: true, user },
     { status: 200, headers: { "Cache-Control": "no-store" } }
@@ -69,7 +69,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const user = verifyUserLogin(username, pin);
+  const user = await verifyUserLogin(username, pin);
   if (!user) {
     recordFailedAttempt(limitKey);
     await new Promise((r) => setTimeout(r, 220));

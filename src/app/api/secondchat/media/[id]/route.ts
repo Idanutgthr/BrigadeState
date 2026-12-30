@@ -13,7 +13,7 @@ export async function GET(
     return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const me = getAuthenticatedSecondChatUser(request);
+  const me = await getAuthenticatedSecondChatUser(request);
   if (!me) {
     return NextResponse.json(
       { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
@@ -22,7 +22,7 @@ export async function GET(
   }
 
   const { id } = await context.params;
-  const entry = getDecryptedMediaForUser(id, me.username);
+  const entry = await getDecryptedMediaForUser(id, me.username);
   if (!entry) {
     return NextResponse.json(
       { ok: false, error: "MEDIA_NOT_FOUND" },

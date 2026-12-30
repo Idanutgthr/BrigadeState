@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const me = getAuthenticatedSecondChatUser(request);
+  const me = await getAuthenticatedSecondChatUser(request);
   if (!me) {
     return NextResponse.json(
       { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
@@ -109,7 +109,7 @@ export async function POST(request: NextRequest) {
   }
 
   const buffer = Buffer.from(await file.arrayBuffer());
-  const saved = saveEncryptedMedia({
+  const saved = await saveEncryptedMedia({
     owner: me.username,
     recipient,
     buffer,

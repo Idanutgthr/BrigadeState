@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const me = getAuthenticatedSecondChatUser(request);
+  const me = await getAuthenticatedSecondChatUser(request);
   if (!me) {
     return NextResponse.json(
       { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
@@ -27,7 +27,7 @@ export async function GET(request: NextRequest) {
     request.nextUrl.searchParams.get("markRead") === "1" ||
     request.nextUrl.searchParams.get("markRead") === "true";
 
-  const threads = getChatThreads(me.username);
+  const threads = await getChatThreads(me.username);
 
   if (!peerParam) {
     return NextResponse.json(
@@ -45,10 +45,10 @@ export async function GET(request: NextRequest) {
   }
 
   if (shouldMarkRead) {
-    markThreadRead(me.username, peerUsername);
+    await markThreadRead(me.username, peerUsername);
   }
 
-  const conversation = getConversationWithPeer(me.username, peerUsername);
+  const conversation = await getConversationWithPeer(me.username, peerUsername);
   if (!conversation.peer) {
     return NextResponse.json(
       { ok: false, error: "Pengguna tidak ditemukan." },
@@ -62,7 +62,7 @@ export async function GET(request: NextRequest) {
       me,
       peer: conversation.peer,
       messages: conversation.messages,
-      threads: getChatThreads(me.username),
+      threads: await getChatThreads(me.username),
     },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const me = getAuthenticatedSecondChatUser(request);
+  const me = await getAuthenticatedSecondChatUser(request);
   if (!me) {
     return NextResponse.json(
       { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
@@ -106,7 +106,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const result = addEncryptedMessage({
+  const result = await addEncryptedMessage({
     from: me.username,
     to: toUsername,
     text,

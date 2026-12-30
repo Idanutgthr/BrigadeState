@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { list, put } from "@vercel/blob";
 import { NextRequest } from "next/server";
 import {
   decryptBuffer,
@@ -69,6 +70,7 @@ interface MediaMeta {
   createdAt: number;
   owner: string;
   recipient: string;
+  blobUrl?: string;
 }
 
 interface StoreState {
@@ -86,6 +88,10 @@ export interface ChatThreadSummary {
   lastTimestamp: number;
   unreadCount: number;
 }
+
+const USE_VERCEL_BLOB = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+const BLOB_STATE_PATH = "secondchat/store-v2.json";
+const BLOB_MEDIA_PREFIX = "secondchat/media/";
 
 const DATA_ROOT = process.env.VERCEL
   ? path.join("/tmp", ".secondchat-data")
@@ -114,6 +120,10 @@ const globalCache = globalThis as unknown as {
 const encryptedBuffers =
   globalCache.__secondChatEncBuffers ?? new Map<string, Buffer>();
 globalCache.__secondChatEncBuffers = encryptedBuffers;
+
+export function getStorageMode(): "vercel-blob" | "local" {
+  return USE_VERCEL_BLOB ? "vercel-blob" : "local";
+}
 
 function ensureDirs() {
   try {
@@ -185,7 +195,36 @@ function createInitialState(): StoreState {
   };
 }
 
-function loadState(): StoreState {
+async function loadStateAsync(): Promise<StoreState> {
+  if (USE_VERCEL_BLOB) {
+    try {
+      const { blobs } = await list({ prefix: BLOB_STATE_PATH, limit: 1 });
+      const stateBlob = blobs.find((b) => b.pathname === BLOB_STATE_PATH);
+      if (stateBlob?.url) {
+        const res = await fetch(`${stateBlob.url}?t=${Date.now()}`, {
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const parsed = (await res.json()) as StoreState;
+          if (parsed.users && Array.isArray(parsed.messages) && parsed.media) {
+            globalCache.__secondChatStoreV2 = parsed;
+            return parsed;
+          }
+        }
+      }
+    } catch (err) {
+      console.error("[SecondChat Blob] Failed to load state:", err);
+      if (globalCache.__secondChatStoreV2) {
+        return globalCache.__secondChatStoreV2;
+      }
+    }
+
+    const fresh = createInitialState();
+    await saveStateAsync(fresh);
+    return fresh;
+  }
+
+  // Local disk storage with mtime check
   ensureDirs();
   try {
     if (fs.existsSync(DB_FILE)) {
@@ -216,13 +255,24 @@ function loadState(): StoreState {
   }
 
   const fresh = createInitialState();
-  globalCache.__secondChatStoreV2 = fresh;
-  saveState(fresh);
+  await saveStateAsync(fresh);
   return fresh;
 }
 
-function saveState(state: StoreState) {
+async function saveStateAsync(state: StoreState): Promise<void> {
   globalCache.__secondChatStoreV2 = state;
+
+  if (USE_VERCEL_BLOB) {
+    await put(BLOB_STATE_PATH, JSON.stringify(state), {
+      access: "public",
+      contentType: "application/json",
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      cacheControlMaxAge: 60,
+    });
+    return;
+  }
+
   try {
     ensureDirs();
     const tmpFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
@@ -235,48 +285,51 @@ function saveState(state: StoreState) {
   }
 }
 
-export function getAuthenticatedSecondChatUser(
+export async function getAuthenticatedSecondChatUser(
   request: NextRequest
-): SecondChatPublicUser | null {
+): Promise<SecondChatPublicUser | null> {
   const token = request.cookies.get(SECONDCHAT_COOKIE_NAME)?.value;
   const username = verifySecondChatSessionToken(token);
   if (!username) return null;
-  const state = loadState();
+  const state = await loadStateAsync();
   const user = state.users[username];
   return user ? toPublicUser(user) : null;
 }
 
-export function listPublicUsers(): SecondChatPublicUser[] {
-  const state = loadState();
+export async function listPublicUsers(): Promise<SecondChatPublicUser[]> {
+  const state = await loadStateAsync();
   return Object.values(state.users)
     .map(toPublicUser)
     .sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
-export function verifyUserLogin(
+export async function verifyUserLogin(
   rawUsername: string,
   pin: string
-): SecondChatPublicUser | null {
+): Promise<SecondChatPublicUser | null> {
   const username = normalizeUsername(rawUsername);
   if (!username) return null;
-  const state = loadState();
+  const state = await loadStateAsync();
   const user = state.users[username];
   if (!user) return null;
   if (!verifyUserPin(pin, user.pinHash)) return null;
   return toPublicUser(user);
 }
 
-export function createSecondChatUser(input: {
+export async function createSecondChatUser(input: {
   username: string;
   displayName: string;
   pin: string;
   bio?: string;
-}): { ok: true; user: SecondChatPublicUser } | { ok: false; error: string } {
+}): Promise<
+  { ok: true; user: SecondChatPublicUser } | { ok: false; error: string }
+> {
   const username = normalizeUsername(input.username);
   if (!username) {
     return {
       ok: false,
-      error: "Username hanya boleh huruf kecil, angka, titik, garis bawah/strip (2–24 karakter).",
+      error:
+        "Username hanya boleh huruf kecil, angka, titik, garis bawah/strip (2–24 karakter).",
     };
   }
   if (!/^\d{6}$/.test(input.pin)) {
@@ -284,9 +337,10 @@ export function createSecondChatUser(input: {
   }
 
   const displayName = input.displayName.trim().slice(0, 40) || username;
-  const bio = (input.bio ?? "Brigade State").trim().slice(0, 80) || "Brigade State";
+  const bio =
+    (input.bio ?? "Brigade State").trim().slice(0, 80) || "Brigade State";
 
-  const state = loadState();
+  const state = await loadStateAsync();
   if (state.users[username]) {
     return { ok: false, error: `Username "${username}" sudah terdaftar.` };
   }
@@ -302,7 +356,7 @@ export function createSecondChatUser(input: {
   };
 
   state.users[username] = user;
-  saveState(state);
+  await saveStateAsync(state);
   return { ok: true, user: toPublicUser(user) };
 }
 
@@ -326,11 +380,10 @@ function decryptStoredMessage(msg: StoredMessage): SecondChatMessage {
   };
 }
 
-/**
- * Returns only peers with whom `username` already has at least 1 message (like WhatsApp chat history).
- */
-export function getChatThreads(username: string): ChatThreadSummary[] {
-  const state = loadState();
+export async function getChatThreads(
+  username: string
+): Promise<ChatThreadSummary[]> {
+  const state = await loadStateAsync();
   const threadMap = new Map<
     string,
     { latest: StoredMessage; unreadCount: number }
@@ -376,14 +429,14 @@ export function getChatThreads(username: string): ChatThreadSummary[] {
   return summaries.sort((a, b) => b.lastTimestamp - a.lastTimestamp);
 }
 
-export function getConversationWithPeer(
+export async function getConversationWithPeer(
   meUsername: string,
   peerUsername: string
-): {
+): Promise<{
   messages: SecondChatMessage[];
   peer: SecondChatPublicUser | null;
-} {
-  const state = loadState();
+}> {
+  const state = await loadStateAsync();
   const peerUser = state.users[peerUsername];
   if (!peerUser) {
     return { messages: [], peer: null };
@@ -401,8 +454,11 @@ export function getConversationWithPeer(
   return { messages, peer: toPublicUser(peerUser) };
 }
 
-export function markThreadRead(reader: string, peer: string): void {
-  const state = loadState();
+export async function markThreadRead(
+  reader: string,
+  peer: string
+): Promise<void> {
+  const state = await loadStateAsync();
   let changed = false;
   for (const msg of state.messages) {
     if (msg.to === reader && msg.from === peer && !msg.read) {
@@ -410,16 +466,20 @@ export function markThreadRead(reader: string, peer: string): void {
       changed = true;
     }
   }
-  if (changed) saveState(state);
+  if (changed) {
+    await saveStateAsync(state);
+  }
 }
 
-export function addEncryptedMessage(input: {
+export async function addEncryptedMessage(input: {
   from: string;
   to: string;
   text: string;
   mediaId?: string;
-}): { ok: true; message: SecondChatMessage } | { ok: false; error: string } {
-  const state = loadState();
+}): Promise<
+  { ok: true; message: SecondChatMessage } | { ok: false; error: string }
+> {
+  const state = await loadStateAsync();
   if (!state.users[input.from] || !state.users[input.to]) {
     return { ok: false, error: "Pengguna tidak ditemukan." };
   }
@@ -455,28 +515,54 @@ export function addEncryptedMessage(input: {
   if (state.messages.length > 1000) {
     state.messages = state.messages.slice(-1000);
   }
-  saveState(state);
+  await saveStateAsync(state);
 
   return { ok: true, message: decryptStoredMessage(stored) };
 }
 
-export function saveEncryptedMedia(input: {
+export async function saveEncryptedMedia(input: {
   owner: string;
   recipient: string;
   buffer: Buffer;
   mimeType: string;
   fileName: string;
   mediaType: MediaCategory;
-}): { id: string; mediaType: MediaCategory; fileName: string; size: number } {
-  const state = loadState();
+}): Promise<{ id: string; mediaType: MediaCategory; fileName: string; size: number }> {
+  const state = await loadStateAsync();
   const id = crypto.randomUUID();
-  const safeName = input.fileName
-    .replace(/[^a-zA-Z0-9._-\s]/g, "_")
-    .trim()
-    .slice(0, 96) || input.mediaType;
+  const safeName =
+    input.fileName
+      .replace(/[^a-zA-Z0-9._-\s]/g, "_")
+      .trim()
+      .slice(0, 96) || input.mediaType;
 
   const mediaKey = deriveMediaKey(id);
   const encryptedPayload = encryptBuffer(input.buffer, mediaKey);
+
+  let blobUrl: string | undefined;
+  if (USE_VERCEL_BLOB) {
+    const uploaded = await put(
+      `${BLOB_MEDIA_PREFIX}${id}.enc`,
+      encryptedPayload,
+      {
+        access: "public",
+        contentType: "application/octet-stream",
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        cacheControlMaxAge: 60 * 60 * 24 * 30,
+      }
+    );
+    blobUrl = uploaded.url;
+  } else {
+    try {
+      ensureDirs();
+      fs.writeFileSync(path.join(MEDIA_DIR, `${id}.enc`), encryptedPayload);
+    } catch {
+      // Keep encrypted bytes in memory
+    }
+  }
+
+  encryptedBuffers.set(id, encryptedPayload);
 
   const meta: MediaMeta = {
     id,
@@ -488,18 +574,11 @@ export function saveEncryptedMedia(input: {
     createdAt: Date.now(),
     owner: input.owner,
     recipient: input.recipient,
+    blobUrl,
   };
 
-  encryptedBuffers.set(id, encryptedPayload);
-  try {
-    ensureDirs();
-    fs.writeFileSync(path.join(MEDIA_DIR, `${id}.enc`), encryptedPayload);
-  } catch {
-    // Keep encrypted bytes in memory
-  }
-
   state.media[id] = meta;
-  saveState(state);
+  await saveStateAsync(state);
 
   return {
     id,
@@ -509,17 +588,17 @@ export function saveEncryptedMedia(input: {
   };
 }
 
-export function getDecryptedMediaForUser(
+export async function getDecryptedMediaForUser(
   id: string,
   requester: string
-): {
+): Promise<{
   buffer: Buffer;
   mimeType: string;
   fileName: string;
   mediaType: MediaCategory;
-} | null {
+} | null> {
   if (!/^[a-f0-9-]{36}$/i.test(id)) return null;
-  const state = loadState();
+  const state = await loadStateAsync();
   const meta = state.media[id];
   if (!meta) return null;
 
@@ -530,14 +609,26 @@ export function getDecryptedMediaForUser(
 
   let encBuffer = encryptedBuffers.get(id);
   if (!encBuffer) {
-    try {
-      const filePath = path.join(MEDIA_DIR, `${id}.enc`);
-      if (fs.existsSync(filePath)) {
-        encBuffer = fs.readFileSync(filePath);
-        encryptedBuffers.set(id, encBuffer);
+    if (USE_VERCEL_BLOB && meta.blobUrl) {
+      try {
+        const res = await fetch(meta.blobUrl, { cache: "no-store" });
+        if (res.ok) {
+          encBuffer = Buffer.from(await res.arrayBuffer());
+          encryptedBuffers.set(id, encBuffer);
+        }
+      } catch {
+        return null;
       }
-    } catch {
-      return null;
+    } else {
+      try {
+        const filePath = path.join(MEDIA_DIR, `${id}.enc`);
+        if (fs.existsSync(filePath)) {
+          encBuffer = fs.readFileSync(filePath);
+          encryptedBuffers.set(id, encBuffer);
+        }
+      } catch {
+        return null;
+      }
     }
   }
   if (!encBuffer) return null;

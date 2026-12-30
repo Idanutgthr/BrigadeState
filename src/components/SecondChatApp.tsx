@@ -3,8 +3,6 @@
 import {
   ArrowLeft,
   Ban,
-  Bell,
-  BellOff,
   Camera,
   Check,
   CheckCheck,
@@ -147,30 +145,6 @@ function formatBytes(bytes?: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function playNotificationChime() {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.25);
-  } catch {
-    // Autoplay policy may block sound before user gesture
-  }
 }
 
 function formatRecordSeconds(sec: number): string {
@@ -360,15 +334,6 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   const voiceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const voiceDiscardRef = useRef(false);
 
-  // Incoming message notification state
-  const [notifEnabled, setNotifEnabled] = useState(true);
-  const [notifToast, setNotifToast] = useState<{
-    peer: PublicUser;
-    preview: string;
-  } | null>(null);
-  const lastSeenThreadTsRef = useRef<Map<string, number> | null>(null);
-  const notifToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -417,102 +382,6 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     void boot();
   }, [fetchUsers]);
 
-  // Update document title with total unread count
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const totalUnread = threads.reduce((sum, t) => sum + t.unreadCount, 0);
-    document.title =
-      totalUnread > 0 ? `(${totalUnread}) Brigade State` : "Brigade State";
-    return () => {
-      document.title = "Brigade State";
-    };
-  }, [threads]);
-
-  // Load notification preference
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem("brigade_sc_notif");
-      if (saved === "off") setNotifEnabled(false);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const handleToggleNotifications = async () => {
-    if (notifEnabled) {
-      setNotifEnabled(false);
-      try {
-        window.localStorage.setItem("brigade_sc_notif", "off");
-      } catch {
-        // ignore
-      }
-      return;
-    }
-
-    setNotifEnabled(true);
-    try {
-      window.localStorage.setItem("brigade_sc_notif", "on");
-    } catch {
-      // ignore
-    }
-
-    if (typeof Notification !== "undefined" && Notification.permission === "default") {
-      try {
-        await Notification.requestPermission();
-      } catch {
-        // ignore
-      }
-    }
-  };
-
-  const triggerIncomingNotification = useCallback(
-    (thread: ThreadSummary) => {
-      if (!notifEnabled) return;
-      const preview =
-        thread.lastMediaType === "image"
-          ? `Foto${thread.lastMessage ? `: ${thread.lastMessage}` : ""}`
-          : thread.lastMediaType === "video"
-          ? `Video${thread.lastMessage ? `: ${thread.lastMessage}` : ""}`
-          : thread.lastMediaType === "audio"
-          ? "Pesan suara"
-          : thread.lastMediaType === "file"
-          ? `File${thread.lastMessage ? `: ${thread.lastMessage}` : ""}`
-          : thread.lastMessage || "Pesan baru";
-
-      playNotificationChime();
-
-      // In-app toast notification
-      setNotifToast({ peer: thread.peer, preview });
-      if (notifToastTimerRef.current) clearTimeout(notifToastTimerRef.current);
-      notifToastTimerRef.current = setTimeout(() => {
-        setNotifToast(null);
-      }, 4500);
-
-      // Native OS / browser notification when tab is backgrounded
-      if (
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted" &&
-        document.hidden
-      ) {
-        try {
-          const n = new Notification(`SecondChat · ${thread.peer.displayName}`, {
-            body: preview,
-            tag: `sc-${thread.peer.username}`,
-          });
-          n.onclick = () => {
-            window.focus();
-            setSidebarTab("chats");
-            setActivePeer(thread.peer);
-            n.close();
-          };
-        } catch {
-          // ignore
-        }
-      }
-    },
-    [notifEnabled]
-  );
-
   // Clean up object URLs
   useEffect(() => {
     return () => {
@@ -546,34 +415,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         if (requestId !== reqSeqRef.current) return;
 
         if (data.ok) {
-          const incomingThreads: ThreadSummary[] = Array.isArray(data.threads)
-            ? data.threads
-            : [];
-          setThreads(incomingThreads);
-
-          // Detect brand-new incoming unread messages and fire notifications
-          if (lastSeenThreadTsRef.current === null) {
-            const initial = new Map<string, number>();
-            for (const t of incomingThreads) {
-              initial.set(t.peer.username, t.lastTimestamp);
-            }
-            lastSeenThreadTsRef.current = initial;
-          } else {
-            const prevMap = lastSeenThreadTsRef.current;
-            for (const t of incomingThreads) {
-              const prevTs = prevMap.get(t.peer.username) ?? 0;
-              const isNewIncoming =
-                !t.lastFromMe && t.lastTimestamp > prevTs && t.unreadCount > 0;
-              const isDifferentOpenChat =
-                peerUsername !== t.peer.username ||
-                (typeof document !== "undefined" && document.hidden);
-              if (isNewIncoming && isDifferentOpenChat) {
-                triggerIncomingNotification(t);
-              }
-              prevMap.set(t.peer.username, Math.max(prevTs, t.lastTimestamp));
-            }
-          }
-
+          setThreads(Array.isArray(data.threads) ? data.threads : []);
           if (peerUsername) {
             const incoming: ChatMessage[] = Array.isArray(data.messages)
               ? data.messages
@@ -607,7 +449,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         if (showThreadSpinner) setLoadingThreads(false);
       }
     },
-    [triggerIncomingNotification]
+    []
   );
 
   // Poll threads & active conversation when logged in
@@ -1658,23 +1500,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             </div>
           </button>
 
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => void handleToggleNotifications()}
-              title={
-                notifEnabled
-                  ? "Notifikasi aktif (ketuk untuk matikan)"
-                  : "Notifikasi nonaktif (ketuk untuk aktifkan)"
-              }
-              className="flex h-9 w-9 items-center justify-center rounded-full text-[#aebac1] transition hover:bg-white/10 hover:text-white cursor-pointer"
-            >
-              {notifEnabled ? (
-                <Bell className="h-[17px] w-[17px] text-[#00a884]" />
-              ) : (
-                <BellOff className="h-[17px] w-[17px]" />
-              )}
-            </button>
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => setShowNewChatPicker((v) => !v)}
@@ -2559,31 +2385,6 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             </div>
           </div>
         </div>
-      )}
-
-      {/* Incoming Message Toast Notification */}
-      {notifToast && (
-        <button
-          type="button"
-          onClick={() => {
-            setSidebarTab("chats");
-            setActivePeer(notifToast.peer);
-            setNotifToast(null);
-            void fetchChatState(notifToast.peer.username, true, true);
-          }}
-          className="fixed left-1/2 top-14 z-50 flex w-[calc(100%-24px)] max-w-sm -translate-x-1/2 items-center gap-3 rounded-2xl border border-[#00a884]/40 bg-[#202c33]/95 px-3.5 py-2.5 text-left shadow-2xl backdrop-blur-md transition hover:bg-[#2a3942] cursor-pointer"
-        >
-          <UserAvatar user={notifToast.peer} sizeClass="h-10 w-10 text-xs" />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-semibold text-[#00a884]">
-              {notifToast.peer.displayName}
-            </div>
-            <div className="truncate text-xs text-white/90">
-              {notifToast.preview}
-            </div>
-          </div>
-          <Bell className="h-4 w-4 shrink-0 text-[#00a884]" />
-        </button>
       )}
 
       {/* Edit Profile Modal */}

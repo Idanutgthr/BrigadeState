@@ -1,18 +1,19 @@
 const SUPABASE_BUCKET = "secondchat-media";
 
 export function getSupabaseConfig(): { url: string; key: string } | null {
-  const url = (process.env.SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
+  const rawUrl = (process.env.SUPABASE_URL ?? "").trim();
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
-  if (!url || !key) return null;
+  if (!rawUrl || !key) return null;
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
       return null;
     }
+    // Always normalize to origin (strips accidental /rest/v1, /storage/v1, or trailing slashes)
+    return { url: parsed.origin, key };
   } catch {
     return null;
   }
-  return { url, key };
 }
 
 export function isSupabaseEnabled(): boolean {

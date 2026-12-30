@@ -3,10 +3,13 @@
 import {
   ArrowLeft,
   Ban,
+  Bell,
+  BellOff,
   Camera,
   Check,
   CheckCheck,
   CircleDashed,
+  CornerUpLeft,
   Download,
   FileText,
   Film,
@@ -54,6 +57,13 @@ interface PublicUser {
 
 type MediaCategory = "image" | "video" | "audio" | "file";
 
+interface ReplyPreview {
+  id: string;
+  from: string;
+  text: string;
+  mediaType?: MediaCategory;
+}
+
 interface ChatMessage {
   id: string;
   from: string;
@@ -64,6 +74,7 @@ interface ChatMessage {
   encrypted?: boolean;
   edited?: boolean;
   deletedForEveryone?: boolean;
+  replyTo?: ReplyPreview;
   mediaId?: string;
   mediaType?: MediaCategory;
   mediaMime?: string;
@@ -136,6 +147,30 @@ function formatBytes(bytes?: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function playNotificationChime() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.25);
+  } catch {
+    // Autoplay policy may block sound before user gesture
+  }
 }
 
 function formatRecordSeconds(sec: number): string {
@@ -298,12 +333,21 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [showCamera, setShowCamera] = useState(false);
 
-  // Long-press action menu & edit message state
+  // Long-press action menu, swipe-to-reply & edit message state
   const [actionTarget, setActionTarget] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [swipeState, setSwipeState] = useState<{
+    id: string;
+    dx: number;
+  } | null>(null);
   const [mutatingMsg, setMutatingMsg] = useState(false);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const pressStartRef = useRef<{ x: number; y: number; msgId: string } | null>(
+    null
+  );
+  const swipeTriggeredRef = useRef(false);
 
   // Profile modal, sidebar tab (Chat / Status), and Voice Note recorder
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -315,6 +359,15 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   const voiceChunksRef = useRef<Blob[]>([]);
   const voiceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const voiceDiscardRef = useRef(false);
+
+  // Incoming message notification state
+  const [notifEnabled, setNotifEnabled] = useState(true);
+  const [notifToast, setNotifToast] = useState<{
+    peer: PublicUser;
+    preview: string;
+  } | null>(null);
+  const lastSeenThreadTsRef = useRef<Map<string, number> | null>(null);
+  const notifToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -364,6 +417,102 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     void boot();
   }, [fetchUsers]);
 
+  // Update document title with total unread count
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const totalUnread = threads.reduce((sum, t) => sum + t.unreadCount, 0);
+    document.title =
+      totalUnread > 0 ? `(${totalUnread}) Brigade State` : "Brigade State";
+    return () => {
+      document.title = "Brigade State";
+    };
+  }, [threads]);
+
+  // Load notification preference
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("brigade_sc_notif");
+      if (saved === "off") setNotifEnabled(false);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleToggleNotifications = async () => {
+    if (notifEnabled) {
+      setNotifEnabled(false);
+      try {
+        window.localStorage.setItem("brigade_sc_notif", "off");
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    setNotifEnabled(true);
+    try {
+      window.localStorage.setItem("brigade_sc_notif", "on");
+    } catch {
+      // ignore
+    }
+
+    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const triggerIncomingNotification = useCallback(
+    (thread: ThreadSummary) => {
+      if (!notifEnabled) return;
+      const preview =
+        thread.lastMediaType === "image"
+          ? `Foto${thread.lastMessage ? `: ${thread.lastMessage}` : ""}`
+          : thread.lastMediaType === "video"
+          ? `Video${thread.lastMessage ? `: ${thread.lastMessage}` : ""}`
+          : thread.lastMediaType === "audio"
+          ? "Pesan suara"
+          : thread.lastMediaType === "file"
+          ? `File${thread.lastMessage ? `: ${thread.lastMessage}` : ""}`
+          : thread.lastMessage || "Pesan baru";
+
+      playNotificationChime();
+
+      // In-app toast notification
+      setNotifToast({ peer: thread.peer, preview });
+      if (notifToastTimerRef.current) clearTimeout(notifToastTimerRef.current);
+      notifToastTimerRef.current = setTimeout(() => {
+        setNotifToast(null);
+      }, 4500);
+
+      // Native OS / browser notification when tab is backgrounded
+      if (
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted" &&
+        document.hidden
+      ) {
+        try {
+          const n = new Notification(`SecondChat · ${thread.peer.displayName}`, {
+            body: preview,
+            tag: `sc-${thread.peer.username}`,
+          });
+          n.onclick = () => {
+            window.focus();
+            setSidebarTab("chats");
+            setActivePeer(thread.peer);
+            n.close();
+          };
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [notifEnabled]
+  );
+
   // Clean up object URLs
   useEffect(() => {
     return () => {
@@ -397,7 +546,34 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         if (requestId !== reqSeqRef.current) return;
 
         if (data.ok) {
-          setThreads(Array.isArray(data.threads) ? data.threads : []);
+          const incomingThreads: ThreadSummary[] = Array.isArray(data.threads)
+            ? data.threads
+            : [];
+          setThreads(incomingThreads);
+
+          // Detect brand-new incoming unread messages and fire notifications
+          if (lastSeenThreadTsRef.current === null) {
+            const initial = new Map<string, number>();
+            for (const t of incomingThreads) {
+              initial.set(t.peer.username, t.lastTimestamp);
+            }
+            lastSeenThreadTsRef.current = initial;
+          } else {
+            const prevMap = lastSeenThreadTsRef.current;
+            for (const t of incomingThreads) {
+              const prevTs = prevMap.get(t.peer.username) ?? 0;
+              const isNewIncoming =
+                !t.lastFromMe && t.lastTimestamp > prevTs && t.unreadCount > 0;
+              const isDifferentOpenChat =
+                peerUsername !== t.peer.username ||
+                (typeof document !== "undefined" && document.hidden);
+              if (isNewIncoming && isDifferentOpenChat) {
+                triggerIncomingNotification(t);
+              }
+              prevMap.set(t.peer.username, Math.max(prevTs, t.lastTimestamp));
+            }
+          }
+
           if (peerUsername) {
             const incoming: ChatMessage[] = Array.isArray(data.messages)
               ? data.messages
@@ -431,7 +607,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         if (showThreadSpinner) setLoadingThreads(false);
       }
     },
-    []
+    [triggerIncomingNotification]
   );
 
   // Poll threads & active conversation when logged in
@@ -657,8 +833,16 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-    pressStartRef.current = null;
   };
+
+  const resetPress = () => {
+    cancelLongPress();
+    pressStartRef.current = null;
+    swipeTriggeredRef.current = false;
+    setSwipeState(null);
+  };
+
+  const SWIPE_REPLY_THRESHOLD = 52;
 
   const handleBubblePointerDown = (
     msg: ChatMessage,
@@ -666,7 +850,8 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     clientY: number
   ) => {
     cancelLongPress();
-    pressStartRef.current = { x: clientX, y: clientY };
+    swipeTriggeredRef.current = false;
+    pressStartRef.current = { x: clientX, y: clientY, msgId: msg.id };
     longPressTimerRef.current = setTimeout(() => {
       if (typeof navigator !== "undefined" && navigator.vibrate) {
         try {
@@ -676,21 +861,66 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         }
       }
       setActionTarget(msg);
-      cancelLongPress();
+      resetPress();
     }, 480);
   };
 
-  const handleBubblePointerMove = (clientX: number, clientY: number) => {
-    if (!pressStartRef.current) return;
-    const dx = Math.abs(clientX - pressStartRef.current.x);
-    const dy = Math.abs(clientY - pressStartRef.current.y);
-    if (dx > 10 || dy > 10) {
+  const handleBubblePointerMove = (
+    msg: ChatMessage,
+    clientX: number,
+    clientY: number
+  ) => {
+    if (!pressStartRef.current || pressStartRef.current.msgId !== msg.id) return;
+    const rawDx = clientX - pressStartRef.current.x;
+    const absDy = Math.abs(clientY - pressStartRef.current.y);
+
+    if (Math.abs(rawDx) > 8 || absDy > 8) {
       cancelLongPress();
     }
+
+    // Horizontal swipe right to reply
+    if (!msg.deletedForEveryone && rawDx > 8 && absDy < 28) {
+      const clamped = Math.min(72, rawDx);
+      setSwipeState({ id: msg.id, dx: clamped });
+      if (clamped >= SWIPE_REPLY_THRESHOLD && !swipeTriggeredRef.current) {
+        swipeTriggeredRef.current = true;
+        if (typeof navigator !== "undefined" && navigator.vibrate) {
+          try {
+            navigator.vibrate(18);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  };
+
+  const handleBubblePointerUp = (msg: ChatMessage) => {
+    const shouldReply =
+      swipeTriggeredRef.current &&
+      pressStartRef.current?.msgId === msg.id &&
+      !msg.deletedForEveryone;
+    resetPress();
+    if (shouldReply) {
+      setEditingMsg(null);
+      setReplyingTo(msg);
+      setTimeout(() => composerRef.current?.focus(), 60);
+    }
+  };
+
+  const scrollToMessage = (messageId: string) => {
+    const el = document.getElementById(`sc-msg-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedId(messageId);
+    setTimeout(() => {
+      setHighlightedId((curr) => (curr === messageId ? null : curr));
+    }, 1400);
   };
 
   const handleStartEdit = (msg: ChatMessage) => {
     setActionTarget(null);
+    setReplyingTo(null);
     clearPendingFile();
     setEditingMsg(msg);
     setDraft(msg.text);
@@ -790,6 +1020,9 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         const formData = new FormData();
         formData.append("to", activePeer.username);
         formData.append("text", text);
+        if (replyingTo) {
+          formData.append("replyToId", replyingTo.id);
+        }
         formData.append("file", pendingFile);
 
         const uploadRes = await fetch("/api/secondchat/upload", {
@@ -812,6 +1045,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
           body: JSON.stringify({
             to: activePeer.username,
             text,
+            replyToId: replyingTo?.id,
           }),
         });
         const sendData = await sendRes.json();
@@ -824,6 +1058,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
       }
 
       setDraft("");
+      setReplyingTo(null);
       clearPendingFile();
 
       // Invalidate any in-flight poll that started before this send finished
@@ -862,10 +1097,17 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   };
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Escape" && editingMsg) {
-      e.preventDefault();
-      handleCancelEdit();
-      return;
+    if (e.key === "Escape") {
+      if (editingMsg) {
+        e.preventDefault();
+        handleCancelEdit();
+        return;
+      }
+      if (replyingTo) {
+        e.preventDefault();
+        setReplyingTo(null);
+        return;
+      }
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -1416,7 +1658,23 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             </div>
           </button>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => void handleToggleNotifications()}
+              title={
+                notifEnabled
+                  ? "Notifikasi aktif (ketuk untuk matikan)"
+                  : "Notifikasi nonaktif (ketuk untuk aktifkan)"
+              }
+              className="flex h-9 w-9 items-center justify-center rounded-full text-[#aebac1] transition hover:bg-white/10 hover:text-white cursor-pointer"
+            >
+              {notifEnabled ? (
+                <Bell className="h-[17px] w-[17px] text-[#00a884]" />
+              ) : (
+                <BellOff className="h-[17px] w-[17px]" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setShowNewChatPicker((v) => !v)}
@@ -1780,31 +2038,59 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                     ? `/api/secondchat/media/${msg.mediaId}`
                     : null;
 
+                  const swipeDx = swipeState?.id === msg.id ? swipeState.dx : 0;
+                  const isHighlighted = highlightedId === msg.id;
+
                   return (
                     <div
+                      id={`sc-msg-${msg.id}`}
                       key={item.key}
                       className={[
-                        "flex w-full",
+                        "relative flex w-full items-center transition-colors duration-500 rounded-xl",
                         isMe ? "justify-end" : "justify-start",
+                        isHighlighted ? "bg-[#00a884]/20" : "",
                       ].join(" ")}
                     >
+                      {/* Swipe-to-reply peeking icon */}
+                      {swipeDx > 10 && (
+                        <div
+                          className="pointer-events-none absolute left-1 flex h-8 w-8 items-center justify-center rounded-full bg-[#202c33] text-[#00a884] shadow"
+                          style={{
+                            opacity: Math.min(1, swipeDx / SWIPE_REPLY_THRESHOLD),
+                            transform: `scale(${
+                              swipeDx >= SWIPE_REPLY_THRESHOLD ? 1.12 : 0.9
+                            })`,
+                          }}
+                        >
+                          <CornerUpLeft className="h-4 w-4" />
+                        </div>
+                      )}
+
                       <div
                         onPointerDown={(e) =>
                           handleBubblePointerDown(msg, e.clientX, e.clientY)
                         }
                         onPointerMove={(e) =>
-                          handleBubblePointerMove(e.clientX, e.clientY)
+                          handleBubblePointerMove(msg, e.clientX, e.clientY)
                         }
-                        onPointerUp={cancelLongPress}
-                        onPointerCancel={cancelLongPress}
-                        onPointerLeave={cancelLongPress}
+                        onPointerUp={() => handleBubblePointerUp(msg)}
+                        onPointerCancel={resetPress}
+                        onPointerLeave={() => {
+                          if (swipeState?.id !== msg.id) cancelLongPress();
+                        }}
                         onContextMenu={(e) => {
                           e.preventDefault();
-                          cancelLongPress();
+                          resetPress();
                           setActionTarget(msg);
                         }}
+                        style={{
+                          transform:
+                            swipeDx > 0 ? `translateX(${swipeDx}px)` : undefined,
+                          touchAction: "pan-y",
+                        }}
                         className={[
-                          "relative max-w-[84%] sm:max-w-[68%] rounded-xl px-2.5 py-2 text-[14px] leading-[19px] shadow-sm break-words select-none transition active:scale-[0.985]",
+                          "relative max-w-[84%] sm:max-w-[68%] rounded-xl px-2.5 py-2 text-[14px] leading-[19px] shadow-sm break-words select-none",
+                          swipeDx > 0 ? "" : "transition-transform duration-200",
                           msg.deletedForEveryone
                             ? "bg-[#182229] text-[#8696a0] italic border border-[#2a3942]/60"
                             : isMe
@@ -1828,6 +2114,30 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                           </div>
                         ) : (
                           <>
+                        {/* Quoted Reply Preview */}
+                        {msg.replyTo && (
+                          <button
+                            type="button"
+                            onClick={() => scrollToMessage(msg.replyTo!.id)}
+                            className="mb-1.5 flex w-full flex-col rounded-lg border-l-[3px] border-[#00a884] bg-black/25 px-2.5 py-1.5 text-left transition hover:bg-black/35 cursor-pointer"
+                          >
+                            <span className="text-[11px] font-semibold text-[#00a884]">
+                              {msg.replyTo.from === currentUser.username
+                                ? "Anda"
+                                : activePeer.displayName}
+                            </span>
+                            <span className="truncate text-[12px] text-white/75">
+                              {msg.replyTo.text ||
+                                (msg.replyTo.mediaType === "image"
+                                  ? "Foto"
+                                  : msg.replyTo.mediaType === "video"
+                                  ? "Video"
+                                  : msg.replyTo.mediaType === "audio"
+                                  ? "Pesan suara"
+                                  : "File")}
+                            </span>
+                          </button>
+                        )}
                         {mediaUrl && msg.mediaType === "image" && (
                           <button
                             type="button"
@@ -1920,6 +2230,38 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
               )}
               <div ref={messagesEndRef} />
             </div>
+
+            {/* Reply Preview Banner */}
+            {replyingTo && !editingMsg && (
+              <div className="relative z-20 mx-2.5 mb-2 flex items-center gap-2.5 rounded-xl border-l-4 border-[#00a884] bg-[#182229] px-3 py-2 shadow-lg">
+                <CornerUpLeft className="h-4 w-4 shrink-0 text-[#00a884]" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-semibold text-[#00a884]">
+                    Membalas{" "}
+                    {replyingTo.from === currentUser.username
+                      ? "Anda"
+                      : activePeer.displayName}
+                  </div>
+                  <div className="truncate text-xs text-[#aebac1]">
+                    {replyingTo.text ||
+                      (replyingTo.mediaType === "image"
+                        ? "Foto"
+                        : replyingTo.mediaType === "video"
+                        ? "Video"
+                        : replyingTo.mediaType === "audio"
+                        ? "Pesan suara"
+                        : replyingTo.mediaName || "File")}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplyingTo(null)}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#8696a0] hover:bg-white/10 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
 
             {/* Edit Message Banner */}
             {editingMsg && (
@@ -2153,6 +2495,21 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             </div>
 
             <div className="flex flex-col py-1">
+              {!actionTarget.deletedForEveryone && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMsg(null);
+                    setReplyingTo(actionTarget);
+                    setActionTarget(null);
+                    setTimeout(() => composerRef.current?.focus(), 60);
+                  }}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-[#e9edef] transition hover:bg-white/5 cursor-pointer"
+                >
+                  <CornerUpLeft className="h-4 w-4 text-[#00a884]" />
+                  <span>Balas pesan</span>
+                </button>
+              )}
               {actionTarget.from === currentUser.username &&
                 !actionTarget.deletedForEveryone && (
                   <button
@@ -2202,6 +2559,31 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Incoming Message Toast Notification */}
+      {notifToast && (
+        <button
+          type="button"
+          onClick={() => {
+            setSidebarTab("chats");
+            setActivePeer(notifToast.peer);
+            setNotifToast(null);
+            void fetchChatState(notifToast.peer.username, true, true);
+          }}
+          className="fixed left-1/2 top-14 z-50 flex w-[calc(100%-24px)] max-w-sm -translate-x-1/2 items-center gap-3 rounded-2xl border border-[#00a884]/40 bg-[#202c33]/95 px-3.5 py-2.5 text-left shadow-2xl backdrop-blur-md transition hover:bg-[#2a3942] cursor-pointer"
+        >
+          <UserAvatar user={notifToast.peer} sizeClass="h-10 w-10 text-xs" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-xs font-semibold text-[#00a884]">
+              {notifToast.peer.displayName}
+            </div>
+            <div className="truncate text-xs text-white/90">
+              {notifToast.preview}
+            </div>
+          </div>
+          <Bell className="h-4 w-4 shrink-0 text-[#00a884]" />
+        </button>
       )}
 
       {/* Edit Profile Modal */}

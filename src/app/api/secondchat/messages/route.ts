@@ -83,7 +83,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let body: { to?: string; text?: string; mediaId?: string };
+  let body: { to?: string; text?: string; mediaId?: string; replyToId?: string };
   try {
     body = await request.json();
   } catch {
@@ -100,6 +100,7 @@ export async function POST(request: NextRequest) {
 
   const text = (body.text ?? "").trim();
   const mediaId = typeof body.mediaId === "string" ? body.mediaId.trim() : undefined;
+  const replyToId = typeof body.replyToId === "string" ? body.replyToId.trim() : undefined;
 
   if (!text && !mediaId) {
     return NextResponse.json(
@@ -113,6 +114,7 @@ export async function POST(request: NextRequest) {
     to: toUsername,
     text,
     mediaId,
+    replyToId,
   });
 
   if (!result.ok) {

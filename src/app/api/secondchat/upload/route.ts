@@ -128,6 +128,10 @@ export async function POST(request: NextRequest) {
     typeof formData.get("text") === "string"
       ? String(formData.get("text"))
       : "";
+  const replyToId =
+    typeof formData.get("replyToId") === "string"
+      ? String(formData.get("replyToId")).trim() || undefined
+      : undefined;
 
   const buffer = Buffer.from(await file.arrayBuffer());
   const saved = await saveEncryptedMediaAndMessage({
@@ -138,6 +142,7 @@ export async function POST(request: NextRequest) {
     fileName: file.name,
     mediaType,
     caption,
+    replyToId,
   });
 
   if (!saved.ok) {

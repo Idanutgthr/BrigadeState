@@ -32,6 +32,13 @@ interface StoredUser extends SecondChatPublicUser {
 
 export type MediaCategory = "image" | "video" | "audio" | "file";
 
+export interface ReplyPreview {
+  id: string;
+  from: string;
+  text: string;
+  mediaType?: MediaCategory;
+}
+
 export interface SecondChatMessage {
   id: string;
   from: string;
@@ -42,6 +49,7 @@ export interface SecondChatMessage {
   encrypted: true;
   edited?: boolean;
   deletedForEveryone?: boolean;
+  replyTo?: ReplyPreview;
   mediaId?: string;
   mediaType?: MediaCategory;
   mediaMime?: string;
@@ -59,6 +67,10 @@ interface StoredMessage {
   edited?: boolean;
   deletedFor?: string[];
   deletedForEveryone?: boolean;
+  replyToId?: string;
+  replyToFrom?: string;
+  encryptedReplyText?: string;
+  replyToMediaType?: MediaCategory;
   mediaId?: string;
   mediaType?: MediaCategory;
   mediaMime?: string;
@@ -456,6 +468,18 @@ function decryptStoredMessage(msg: StoredMessage): SecondChatMessage {
     };
   }
   const key = deriveConversationKey(msg.from, msg.to);
+  const replyTo: ReplyPreview | undefined =
+    msg.replyToId && msg.replyToFrom
+      ? {
+          id: msg.replyToId,
+          from: msg.replyToFrom,
+          text: msg.encryptedReplyText
+            ? decryptText(msg.encryptedReplyText, key)
+            : "",
+          mediaType: msg.replyToMediaType,
+        }
+      : undefined;
+
   return {
     id: msg.id,
     from: msg.from,
@@ -466,6 +490,7 @@ function decryptStoredMessage(msg: StoredMessage): SecondChatMessage {
     encrypted: true,
     edited: msg.edited,
     deletedForEveryone: false,
+    replyTo,
     mediaId: msg.mediaId,
     mediaType: msg.mediaType,
     mediaMime: msg.mediaMime,
@@ -569,11 +594,35 @@ export async function markThreadRead(
   }
 }
 
+function buildReplyFields(
+  state: StoreState,
+  replyToId: string | undefined,
+  convKey: Buffer
+): Pick<
+  StoredMessage,
+  "replyToId" | "replyToFrom" | "encryptedReplyText" | "replyToMediaType"
+> {
+  if (!replyToId) return {};
+  const parent = state.messages.find((m) => m.id === replyToId);
+  if (!parent) return {};
+  const parentKey = deriveConversationKey(parent.from, parent.to);
+  const snippet = parent.deletedForEveryone
+    ? "Pesan telah dihapus"
+    : decryptText(parent.cipherText, parentKey).slice(0, 140);
+  return {
+    replyToId: parent.id,
+    replyToFrom: parent.from,
+    encryptedReplyText: encryptText(snippet, convKey),
+    replyToMediaType: parent.deletedForEveryone ? undefined : parent.mediaType,
+  };
+}
+
 export async function addEncryptedMessage(input: {
   from: string;
   to: string;
   text: string;
   mediaId?: string;
+  replyToId?: string;
 }): Promise<
   { ok: true; message: SecondChatMessage } | { ok: false; error: string }
 > {
@@ -592,6 +641,7 @@ export async function addEncryptedMessage(input: {
     cipherText: encryptText(cleanText, key),
     timestamp: Date.now(),
     read: false,
+    ...buildReplyFields(state, input.replyToId, key),
   };
 
   if (input.mediaId) {
@@ -712,6 +762,7 @@ export async function saveEncryptedMediaAndMessage(input: {
   fileName: string;
   mediaType: MediaCategory;
   caption?: string;
+  replyToId?: string;
 }): Promise<
   | {
       ok: true;
@@ -790,6 +841,7 @@ export async function saveEncryptedMediaAndMessage(input: {
     mediaMime: meta.mimeType,
     encryptedMediaName: encryptText(safeName, convKey),
     mediaSize: meta.size,
+    ...buildReplyFields(state, input.replyToId, convKey),
   };
 
   state.messages.push(storedMsg);

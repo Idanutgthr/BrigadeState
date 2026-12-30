@@ -10,9 +10,11 @@ import {
   Loader2,
   MessageCircle,
   MessagesSquare,
+  Music2,
 } from "lucide-react";
 import { WhatsAppApp } from "@/components/WhatsAppApp";
 import { SecondChatApp } from "@/components/SecondChatApp";
+import { TikTokApp } from "@/components/TikTokApp";
 import {
   useCallback,
   useEffect,
@@ -55,12 +57,12 @@ const INDONESIAN_MONTHS = [
   "DESEMBER",
 ];
 
-type EmbeddedApp = "whatsapp" | "secondchat" | null;
+type EmbeddedApp = "whatsapp" | "secondchat" | "tiktok" | null;
 
 const APP_SLOTS: Array<{ id: string; label: string; app?: Exclude<EmbeddedApp, null> }> = [
   { id: "slot-1", label: "WhatsApp", app: "whatsapp" },
   { id: "slot-2", label: "SecondChat", app: "secondchat" },
-  { id: "slot-3", label: "APK ICON" },
+  { id: "slot-3", label: "TikTok", app: "tiktok" },
   { id: "slot-4", label: "APK ICON" },
   { id: "slot-5", label: "APK ICON" },
   { id: "slot-6", label: "APK ICON" },
@@ -708,8 +710,10 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                       embedded
                       onBack={() => setActiveApp(null)}
                     />
-                  ) : (
+                  ) : activeApp === "secondchat" ? (
                     <SecondChatApp embedded />
+                  ) : (
+                    <TikTokApp embedded />
                   )}
                 </motion.div>
               ) : (
@@ -726,11 +730,14 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                     {APP_SLOTS.map((slot, idx) => {
                       const isWhatsApp = slot.id === "slot-1";
                       const isSecondChat = slot.id === "slot-2";
+                      const isTikTok = slot.id === "slot-3";
 
                       const tileClass = isWhatsApp
                         ? "group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-gradient-to-br from-[#25D366] to-[#128C7E] text-white shadow-[0_12px_36px_rgba(37,211,102,0.28)] backdrop-blur-sm transition-shadow duration-300 hover:shadow-[0_18px_48px_rgba(37,211,102,0.42)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
                         : isSecondChat
                         ? "group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-gradient-to-br from-[#00a884] via-[#007a63] to-[#005c4b] text-white shadow-[0_12px_36px_rgba(0,168,132,0.28)] backdrop-blur-sm transition-shadow duration-300 hover:shadow-[0_18px_48px_rgba(0,168,132,0.45)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                        : isTikTok
+                        ? "group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-[#0a0a0c] border border-white/15 text-white shadow-[4px_4px_0_rgba(254,44,85,0.45),-3px_-3px_0_rgba(37,244,238,0.4),0_12px_36px_rgba(0,0,0,0.65)] transition-all duration-300 hover:shadow-[5px_5px_0_rgba(254,44,85,0.75),-4px_-4px_0_rgba(37,244,238,0.65),0_18px_48px_rgba(0,0,0,0.85)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
                         : "group relative flex h-24 w-24 sm:h-28 sm:w-28 md:h-[126px] md:w-[126px] flex-col items-center justify-center rounded-[20px] sm:rounded-[26px] bg-[#c7c7c7]/95 text-black shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-sm transition-shadow duration-300 hover:bg-white hover:shadow-[0_18px_48px_rgba(255,255,255,0.14)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80";
 
                       const inner = isWhatsApp ? (
@@ -744,6 +751,13 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                         <>
                           <MessagesSquare className="h-9 w-9 sm:h-10 sm:w-10 md:h-11 md:w-11 stroke-[1.85] transition-transform duration-300 group-hover:scale-105" />
                           <span className="mt-1.5 font-sans text-[10.5px] sm:text-[11.5px] font-semibold tracking-[0.02em] text-white">
+                            {slot.label}
+                          </span>
+                        </>
+                      ) : isTikTok ? (
+                        <>
+                          <Music2 className="h-9 w-9 sm:h-10 sm:w-10 md:h-11 md:w-11 stroke-[2.1] drop-shadow-[2px_2px_0_#FE2C55] transition-transform duration-300 group-hover:scale-105" />
+                          <span className="mt-1.5 font-sans text-[11px] sm:text-xs font-semibold tracking-[0.04em] text-white">
                             {slot.label}
                           </span>
                         </>

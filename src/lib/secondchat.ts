@@ -114,6 +114,8 @@ const AVATAR_PALETTE = [
 const globalCache = globalThis as unknown as {
   __secondChatStoreV2?: StoreState;
   __secondChatStoreMtime?: number;
+  __secondChatBlobUrl?: string;
+  __secondChatLastWriteAt?: number;
   __secondChatEncBuffers?: Map<string, Buffer>;
 };
 
@@ -198,15 +200,52 @@ function createInitialState(): StoreState {
 async function loadStateAsync(): Promise<StoreState> {
   if (USE_VERCEL_BLOB) {
     try {
-      const { blobs } = await list({ prefix: BLOB_STATE_PATH, limit: 1 });
-      const stateBlob = blobs.find((b) => b.pathname === BLOB_STATE_PATH);
-      if (stateBlob?.url) {
-        const res = await fetch(`${stateBlob.url}?t=${Date.now()}`, {
+      let targetUrl = globalCache.__secondChatBlobUrl;
+      if (!targetUrl) {
+        const { blobs } = await list({ prefix: BLOB_STATE_PATH, limit: 1 });
+        const stateBlob = blobs.find((b) => b.pathname === BLOB_STATE_PATH);
+        if (stateBlob?.url) {
+          targetUrl = stateBlob.url;
+          globalCache.__secondChatBlobUrl = targetUrl;
+        }
+      }
+
+      if (targetUrl) {
+        const res = await fetch(`${targetUrl}?v=${Date.now()}`, {
           cache: "no-store",
         });
         if (res.ok) {
           const parsed = (await res.json()) as StoreState;
           if (parsed.users && Array.isArray(parsed.messages) && parsed.media) {
+            const cached = globalCache.__secondChatStoreV2;
+            const recentlyWrote =
+              cached &&
+              typeof globalCache.__secondChatLastWriteAt === "number" &&
+              Date.now() - globalCache.__secondChatLastWriteAt < 15_000;
+
+            // Prevent Vercel Blob CDN eventual-consistency lag from reverting a just-written message/user
+            if (recentlyWrote && cached) {
+              const mergedUsers = { ...parsed.users, ...cached.users };
+              const msgMap = new Map<string, StoredMessage>();
+              for (const m of parsed.messages) msgMap.set(m.id, m);
+              for (const m of cached.messages) {
+                const prev = msgMap.get(m.id);
+                if (!prev || (m.read && !prev.read)) {
+                  msgMap.set(m.id, m);
+                }
+              }
+              const mergedMedia = { ...parsed.media, ...cached.media };
+              const merged: StoreState = {
+                users: mergedUsers,
+                messages: Array.from(msgMap.values()).sort(
+                  (a, b) => a.timestamp - b.timestamp
+                ),
+                media: mergedMedia,
+              };
+              globalCache.__secondChatStoreV2 = merged;
+              return merged;
+            }
+
             globalCache.__secondChatStoreV2 = parsed;
             return parsed;
           }
@@ -217,6 +256,10 @@ async function loadStateAsync(): Promise<StoreState> {
       if (globalCache.__secondChatStoreV2) {
         return globalCache.__secondChatStoreV2;
       }
+    }
+
+    if (globalCache.__secondChatStoreV2) {
+      return globalCache.__secondChatStoreV2;
     }
 
     const fresh = createInitialState();
@@ -261,15 +304,17 @@ async function loadStateAsync(): Promise<StoreState> {
 
 async function saveStateAsync(state: StoreState): Promise<void> {
   globalCache.__secondChatStoreV2 = state;
+  globalCache.__secondChatLastWriteAt = Date.now();
 
   if (USE_VERCEL_BLOB) {
-    await put(BLOB_STATE_PATH, JSON.stringify(state), {
+    const uploaded = await put(BLOB_STATE_PATH, JSON.stringify(state), {
       access: "public",
       contentType: "application/json",
       addRandomSuffix: false,
       allowOverwrite: true,
       cacheControlMaxAge: 60,
     });
+    globalCache.__secondChatBlobUrl = uploaded.url;
     return;
   }
 
@@ -496,19 +541,23 @@ export async function addEncryptedMessage(input: {
     read: false,
   };
 
-  if (input.mediaId && state.media[input.mediaId]) {
+  if (input.mediaId) {
     const meta = state.media[input.mediaId];
-    if (meta.owner === input.from || meta.recipient === input.from) {
-      const plainFileName = decryptText(
-        meta.encryptedFileName,
-        deriveMediaKey(meta.id)
-      );
-      stored.mediaId = meta.id;
-      stored.mediaType = meta.mediaType;
-      stored.mediaMime = meta.mimeType;
-      stored.encryptedMediaName = encryptText(plainFileName, key);
-      stored.mediaSize = meta.size;
+    if (!meta || (meta.owner !== input.from && meta.recipient !== input.from)) {
+      return {
+        ok: false,
+        error: "Lampiran media tidak ditemukan atau belum tersinkronisasi. Silakan kirim ulang.",
+      };
     }
+    const plainFileName = decryptText(
+      meta.encryptedFileName,
+      deriveMediaKey(meta.id)
+    );
+    stored.mediaId = meta.id;
+    stored.mediaType = meta.mediaType;
+    stored.mediaMime = meta.mimeType;
+    stored.encryptedMediaName = encryptText(plainFileName, key);
+    stored.mediaSize = meta.size;
   }
 
   state.messages.push(stored);
@@ -518,6 +567,114 @@ export async function addEncryptedMessage(input: {
   await saveStateAsync(state);
 
   return { ok: true, message: decryptStoredMessage(stored) };
+}
+
+export async function saveEncryptedMediaAndMessage(input: {
+  owner: string;
+  recipient: string;
+  buffer: Buffer;
+  mimeType: string;
+  fileName: string;
+  mediaType: MediaCategory;
+  caption?: string;
+}): Promise<
+  | {
+      ok: true;
+      media: { id: string; mediaType: MediaCategory; fileName: string; size: number };
+      message: SecondChatMessage;
+    }
+  | { ok: false; error: string }
+> {
+  const state = await loadStateAsync();
+  if (!state.users[input.owner] || !state.users[input.recipient]) {
+    return { ok: false, error: "Pengguna tidak ditemukan." };
+  }
+
+  const id = crypto.randomUUID();
+  const safeName =
+    input.fileName
+      .replace(/[^a-zA-Z0-9._-\s]/g, "_")
+      .trim()
+      .slice(0, 96) || input.mediaType;
+
+  const mediaKey = deriveMediaKey(id);
+  const encryptedPayload = encryptBuffer(input.buffer, mediaKey);
+
+  let blobUrl: string | undefined;
+  if (USE_VERCEL_BLOB) {
+    const uploaded = await put(
+      `${BLOB_MEDIA_PREFIX}${id}.enc`,
+      encryptedPayload,
+      {
+        access: "public",
+        contentType: "application/octet-stream",
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        cacheControlMaxAge: 60 * 60 * 24 * 30,
+      }
+    );
+    blobUrl = uploaded.url;
+  } else {
+    try {
+      ensureDirs();
+      fs.writeFileSync(path.join(MEDIA_DIR, `${id}.enc`), encryptedPayload);
+    } catch {
+      // Keep encrypted bytes in memory
+    }
+  }
+
+  encryptedBuffers.set(id, encryptedPayload);
+
+  const meta: MediaMeta = {
+    id,
+    mimeType: input.mimeType,
+    encryptedFileName: encryptText(safeName, mediaKey),
+    mediaType: input.mediaType,
+    size: input.buffer.length,
+    encryptedSize: encryptedPayload.length,
+    createdAt: Date.now(),
+    owner: input.owner,
+    recipient: input.recipient,
+    blobUrl,
+  };
+
+  state.media[id] = meta;
+
+  const convKey = deriveConversationKey(input.owner, input.recipient);
+  const cleanCaption = (input.caption ?? "").trim().slice(0, 4096);
+
+  const storedMsg: StoredMessage = {
+    id: crypto.randomUUID(),
+    from: input.owner,
+    to: input.recipient,
+    cipherText: encryptText(cleanCaption, convKey),
+    timestamp: Date.now(),
+    read: false,
+    mediaId: meta.id,
+    mediaType: meta.mediaType,
+    mediaMime: meta.mimeType,
+    encryptedMediaName: encryptText(safeName, convKey),
+    mediaSize: meta.size,
+  };
+
+  state.messages.push(storedMsg);
+  if (state.messages.length > 1000) {
+    state.messages = state.messages.slice(-1000);
+  }
+
+  // Single atomic save so media metadata & message are ALWAYS committed together
+  await saveStateAsync(state);
+
+  return {
+    ok: true,
+    media: {
+      id,
+      mediaType: meta.mediaType,
+      fileName: safeName,
+      size: meta.size,
+    },
+    message: decryptStoredMessage(storedMsg),
+  };
 }
 
 export async function saveEncryptedMedia(input: {

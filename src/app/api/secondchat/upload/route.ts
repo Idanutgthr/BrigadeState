@@ -3,7 +3,7 @@ import { requireBrigadeAuth } from "@/lib/openwa";
 import {
   getAuthenticatedSecondChatUser,
   normalizeUsername,
-  saveEncryptedMedia,
+  saveEncryptedMediaAndMessage,
   type MediaCategory,
 } from "@/lib/secondchat";
 
@@ -108,24 +108,38 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const caption =
+    typeof formData.get("text") === "string"
+      ? String(formData.get("text"))
+      : "";
+
   const buffer = Buffer.from(await file.arrayBuffer());
-  const saved = await saveEncryptedMedia({
+  const saved = await saveEncryptedMediaAndMessage({
     owner: me.username,
     recipient,
     buffer,
     mimeType: rawMime,
     fileName: file.name,
     mediaType,
+    caption,
   });
+
+  if (!saved.ok) {
+    return NextResponse.json(
+      { ok: false, error: saved.error },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
 
   return NextResponse.json(
     {
       ok: true,
       media: {
-        ...saved,
+        ...saved.media,
         encrypted: true,
-        url: `/api/secondchat/media/${saved.id}`,
+        url: `/api/secondchat/media/${saved.media.id}`,
       },
+      message: saved.message,
     },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );

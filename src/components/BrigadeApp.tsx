@@ -336,7 +336,7 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 1.1, ease: EASE_ELEGANT }}
-      className="relative min-h-screen w-full overflow-hidden bg-black text-white select-none"
+      className="relative min-h-[100dvh] w-full overflow-hidden bg-black text-white select-none"
     >
       {/* Ambient Background Wave matching the PDF aesthetic */}
       <div
@@ -586,10 +586,10 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
             exit={{ opacity: 0, transition: { duration: 0.35 } }}
             transition={{ duration: 0.5, ease: EASE_ELEGANT }}
             className={[
-              "relative z-10 flex w-full flex-col justify-between overflow-hidden",
+              "z-10 flex w-full flex-col justify-between overflow-hidden",
               activeApp
-                ? "h-[100dvh] px-0 pt-[env(safe-area-inset-top)] pb-0 sm:px-6 sm:py-4 md:px-10 md:py-6"
-                : "min-h-[100dvh] px-6 py-8 sm:px-10 sm:py-10 md:px-16 md:py-12",
+                ? "fixed inset-0 h-[100dvh] px-0 pt-[env(safe-area-inset-top)] pb-0 sm:px-6 sm:py-4 md:px-10 md:py-6 bg-black sm:bg-transparent"
+                : "relative min-h-[100dvh] px-6 py-8 sm:px-10 sm:py-10 md:px-16 md:py-12",
             ].join(" ")}
           >
             {/* Header Bar (adapts to mockup when an app is open inside Brigade State) */}

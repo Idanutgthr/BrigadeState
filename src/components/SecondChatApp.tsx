@@ -244,6 +244,10 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const prevMsgCountRef = useRef(0);
+  const reqSeqRef = useRef(0);
+  const recentSentRef = useRef<Map<string, { message: ChatMessage; sentAt: number }>>(
+    new Map()
+  );
 
   const fetchUsers = useCallback(async () => {
     try {
@@ -298,6 +302,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
       showSpinner = false,
       showThreadSpinner = false
     ) => {
+      const requestId = ++reqSeqRef.current;
       if (showSpinner && peerUsername) setLoadingMessages(true);
       if (showThreadSpinner) setLoadingThreads(true);
       try {
@@ -311,10 +316,37 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         }
         if (!res.ok) return;
         const data = await res.json();
+
+        // Ignore stale poll responses that started before a newer request or send
+        if (requestId !== reqSeqRef.current) return;
+
         if (data.ok) {
           setThreads(Array.isArray(data.threads) ? data.threads : []);
           if (peerUsername) {
-            setMessages(Array.isArray(data.messages) ? data.messages : []);
+            const incoming: ChatMessage[] = Array.isArray(data.messages)
+              ? data.messages
+              : [];
+            const now = Date.now();
+            const mergedMap = new Map<string, ChatMessage>();
+            for (const m of incoming) {
+              mergedMap.set(m.id, m);
+              // Confirmed on server, no longer need local guard
+              recentSentRef.current.delete(m.id);
+            }
+            // Keep recently sent messages for up to 15s even if server CDN lags
+            for (const [id, entry] of recentSentRef.current.entries()) {
+              if (now - entry.sentAt > 15_000) {
+                recentSentRef.current.delete(id);
+                continue;
+              }
+              if (entry.message.to === peerUsername && !mergedMap.has(id)) {
+                mergedMap.set(id, entry.message);
+              }
+            }
+            const mergedList = Array.from(mergedMap.values()).sort(
+              (a, b) => a.timestamp - b.timestamp
+            );
+            setMessages(mergedList);
             if (data.peer) setActivePeer(data.peer);
           }
         }
@@ -554,11 +586,13 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     setShowEmoji(false);
 
     try {
-      let mediaId: string | undefined;
+      let confirmed: ChatMessage;
 
       if (pendingFile) {
+        // Atomic single request: encrypts & uploads media AND creates message together
         const formData = new FormData();
         formData.append("to", activePeer.username);
+        formData.append("text", text);
         formData.append("file", pendingFile);
 
         const uploadRes = await fetch("/api/secondchat/upload", {
@@ -566,33 +600,62 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
           body: formData,
         });
         const uploadData = await uploadRes.json();
-        if (!uploadRes.ok || !uploadData.ok) {
-          setErrorToast(uploadData.error ?? "Gagal mengenkripsi & mengunggah file.");
+        if (!uploadRes.ok || !uploadData.ok || !uploadData.message) {
+          setErrorToast(
+            uploadData.error ?? "Gagal mengenkripsi & mengirim media."
+          );
           setSending(false);
           return;
         }
-        mediaId = uploadData.media.id;
-      }
-
-      const sendRes = await fetch("/api/secondchat/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          to: activePeer.username,
-          text,
-          mediaId,
-        }),
-      });
-      const sendData = await sendRes.json();
-      if (!sendRes.ok || !sendData.ok) {
-        setErrorToast(sendData.error ?? "Gagal mengirim pesan terenkripsi.");
-        return;
+        confirmed = uploadData.message;
+      } else {
+        const sendRes = await fetch("/api/secondchat/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to: activePeer.username,
+            text,
+          }),
+        });
+        const sendData = await sendRes.json();
+        if (!sendRes.ok || !sendData.ok || !sendData.message) {
+          setErrorToast(sendData.error ?? "Gagal mengirim pesan terenkripsi.");
+          setSending(false);
+          return;
+        }
+        confirmed = sendData.message;
       }
 
       setDraft("");
       clearPendingFile();
-      setMessages((prev) => [...prev, sendData.message]);
-      void fetchChatState(activePeer.username, true, false);
+
+      // Invalidate any in-flight poll that started before this send finished
+      reqSeqRef.current += 1;
+      recentSentRef.current.set(confirmed.id, {
+        message: confirmed,
+        sentAt: Date.now(),
+      });
+
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === confirmed.id)) return prev;
+        return [...prev, confirmed].sort((a, b) => a.timestamp - b.timestamp);
+      });
+      // Immediately update sidebar thread preview for instant feel
+      setThreads((prev) => {
+        const summary: ThreadSummary = {
+          peer: activePeer,
+          lastMessage: confirmed.text,
+          lastMediaType: confirmed.mediaType,
+          lastFromMe: true,
+          lastRead: confirmed.read,
+          lastTimestamp: confirmed.timestamp,
+          unreadCount: 0,
+        };
+        const rest = prev.filter((t) => t.peer.username !== activePeer.username);
+        return [summary, ...rest].sort(
+          (a, b) => b.lastTimestamp - a.lastTimestamp
+        );
+      });
       composerRef.current?.focus();
     } catch {
       setErrorToast("Koneksi terputus saat mengirim pesan.");
@@ -1220,7 +1283,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
       {/* RIGHT PANEL: Empty Welcome State OR Active Chat */}
       <main
         className={[
-          "relative flex h-full flex-1 flex-col bg-[#0b141a]",
+          "relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#0b141a]",
           activePeer ? "flex" : "hidden md:flex",
         ].join(" ")}
       >
@@ -1506,12 +1569,12 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             )}
 
             {/* Composer */}
-            <footer className="relative z-10 flex shrink-0 items-end gap-1 sm:gap-2 bg-[#202c33] px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-2.5">
+            <footer className="relative z-10 flex w-full min-w-0 shrink-0 items-end gap-0.5 sm:gap-2 bg-[#202c33] px-1.5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-2.5">
               <button
                 type="button"
                 onClick={() => setShowEmoji((v) => !v)}
                 title="Emoji"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
+                className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
               >
                 <Smile className="h-5 w-5" />
               </button>
@@ -1527,7 +1590,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 title="Kirim Gambar, Video, atau File (maks 4 MB)"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
+                className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
               >
                 <Paperclip className="h-5 w-5" />
               </button>
@@ -1535,7 +1598,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                 type="button"
                 onClick={() => setShowCamera(true)}
                 title="Ambil Foto atau Rekam Video dari Kamera"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
+                className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-[#8696a0] transition hover:bg-white/10 hover:text-white cursor-pointer"
               >
                 <Camera className="h-5 w-5" />
               </button>
@@ -1547,9 +1610,9 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={handleComposerKeyDown}
                 placeholder={
-                  pendingFile ? "Tambahkan keterangan..." : "Ketik pesan terenkripsi"
+                  pendingFile ? "Keterangan..." : "Ketik pesan"
                 }
-                className="max-h-28 min-h-[40px] flex-1 resize-none rounded-lg bg-[#2a3942] px-3 py-2 text-base sm:text-[14px] text-[#e9edef] placeholder-[#8696a0] outline-none"
+                className="min-w-0 max-h-28 min-h-[38px] sm:min-h-[42px] flex-1 resize-none rounded-lg bg-[#2a3942] px-3 py-2 text-base sm:text-[14px] text-[#e9edef] placeholder-[#8696a0] outline-none"
               />
 
               <button
@@ -1557,7 +1620,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                 onClick={() => void handleSend()}
                 disabled={(!draft.trim() && !pendingFile) || sending}
                 title="Kirim"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#00a884] text-[#111b21] transition hover:bg-[#06cf9c] disabled:bg-[#2a3942] disabled:text-[#8696a0] cursor-pointer"
+                className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full bg-[#00a884] text-[#111b21] transition hover:bg-[#06cf9c] disabled:bg-[#2a3942] disabled:text-[#8696a0] cursor-pointer"
               >
                 {sending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />

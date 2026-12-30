@@ -132,6 +132,43 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
     date: "",
   });
   const [activeApp, setActiveApp] = useState<EmbeddedApp>(null);
+  const [mobileViewport, setMobileViewport] = useState<{
+    height: number;
+    offsetTop: number;
+  } | null>(null);
+
+  // Lock embedded app height strictly to the visible Android/iOS viewport (including soft keyboard)
+  useEffect(() => {
+    if (!activeApp || typeof window === "undefined") {
+      setMobileViewport(null);
+      return;
+    }
+
+    const update = () => {
+      const vv = window.visualViewport;
+      if (vv) {
+        setMobileViewport({
+          height: Math.round(vv.height),
+          offsetTop: Math.round(vv.offsetTop),
+        });
+      } else {
+        setMobileViewport({
+          height: window.innerHeight,
+          offsetTop: 0,
+        });
+      }
+    };
+
+    update();
+    window.visualViewport?.addEventListener("resize", update);
+    window.visualViewport?.addEventListener("scroll", update);
+    window.addEventListener("resize", update);
+    return () => {
+      window.visualViewport?.removeEventListener("resize", update);
+      window.visualViewport?.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }, [activeApp]);
 
   const hiddenInputRef = useRef<HTMLInputElement>(null);
 
@@ -585,10 +622,18 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0, transition: { duration: 0.35 } }}
             transition={{ duration: 0.5, ease: EASE_ELEGANT }}
+            style={
+              activeApp && mobileViewport
+                ? {
+                    height: `${mobileViewport.height}px`,
+                    top: `${mobileViewport.offsetTop}px`,
+                  }
+                : undefined
+            }
             className={[
               "z-10 flex w-full flex-col justify-between overflow-hidden",
               activeApp
-                ? "fixed inset-0 h-[100dvh] px-0 pt-[env(safe-area-inset-top)] pb-0 sm:px-6 sm:py-4 md:px-10 md:py-6 bg-black sm:bg-transparent"
+                ? "fixed inset-x-0 top-0 h-[100dvh] px-0 pt-[env(safe-area-inset-top)] pb-0 sm:px-6 sm:py-4 md:px-10 md:py-6 bg-black sm:bg-transparent"
                 : "relative min-h-[100dvh] px-6 py-8 sm:px-10 sm:py-10 md:px-16 md:py-12",
             ].join(" ")}
           >
@@ -656,7 +701,7 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 14, scale: 0.985 }}
                   transition={{ duration: 0.4, ease: EASE_ELEGANT }}
-                  className="relative flex-1 min-h-0 w-full overflow-hidden rounded-none sm:rounded-[28px] border-0 sm:border-[10px] sm:border-[#2c2c2e]/85 bg-[#111b21] shadow-none sm:shadow-[0_28px_90px_rgba(0,0,0,0.85)]"
+                  className="relative flex flex-1 min-h-0 w-full flex-col overflow-hidden rounded-none sm:rounded-[28px] border-0 sm:border-[10px] sm:border-[#2c2c2e]/85 bg-[#111b21] shadow-none sm:shadow-[0_28px_90px_rgba(0,0,0,0.85)]"
                 >
                   {activeApp === "whatsapp" ? (
                     <WhatsAppApp

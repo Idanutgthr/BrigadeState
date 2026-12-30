@@ -1049,7 +1049,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
       {/* LEFT SIDEBAR: Chat History + New Chat Picker */}
       <aside
         className={[
-          "flex h-full w-full flex-col border-r border-[#2a3942] bg-[#111b21] md:w-[330px] lg:w-[370px] shrink-0",
+          "flex h-full min-h-0 w-full flex-col border-r border-[#2a3942] bg-[#111b21] md:w-[290px] lg:w-[350px] shrink-0 overflow-hidden",
           activePeer ? "hidden md:flex" : "flex",
         ].join(" ")}
       >
@@ -1124,7 +1124,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         </div>
 
         {/* List: either New Chat Picker OR Chat History */}
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
           {showNewChatPicker || sidebarSearch.trim().length > 0 ? (
             <div>
               <div className="flex items-center justify-between px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[#00a884]">
@@ -1329,7 +1329,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         ) : (
           <>
             {/* Chat Header */}
-            <header className="relative z-10 flex h-[58px] shrink-0 items-center justify-between bg-[#202c33] px-4 border-l border-[#2a3942]/50">
+            <header className="relative z-10 flex h-[54px] sm:h-[58px] shrink-0 items-center justify-between bg-[#202c33] px-3 sm:px-4 border-l border-[#2a3942]/50">
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
@@ -1465,7 +1465,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
 
                         <div className="flex flex-wrap items-end justify-between gap-x-3">
                           {msg.text ? (
-                            <span className="whitespace-pre-wrap">{msg.text}</span>
+                            <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{msg.text}</span>
                           ) : (
                             <span className="text-[11px] text-white/55">
                               {msg.mediaType !== "file" ? msg.mediaName ?? "" : ""}

@@ -3,8 +3,6 @@
 import {
   ArrowLeft,
   Ban,
-  Bell,
-  BellOff,
   Camera,
   Check,
   CheckCheck,
@@ -325,13 +323,9 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   );
   const swipeTriggeredRef = useRef(false);
 
-  // Profile modal, sidebar tab (Chat / Status), notifications, and Voice Note recorder
+  // Profile modal, sidebar tab (Chat / Status), and Voice Note recorder
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<"chats" | "status">("chats");
-  const [notifEnabled, setNotifEnabled] = useState(false);
-  const [notifPermission, setNotifPermission] = useState<
-    NotificationPermission | "unsupported"
-  >("default");
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
@@ -339,146 +333,6 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   const voiceChunksRef = useRef<Blob[]>([]);
   const voiceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const voiceDiscardRef = useRef(false);
-  const lastSeenThreadTsRef = useRef<Map<string, number>>(new Map());
-  const threadsBootstrappedRef = useRef(false);
-  const activePeerRef = useRef<PublicUser | null>(null);
-  const notifEnabledRef = useRef(false);
-
-  useEffect(() => {
-    activePeerRef.current = activePeer;
-  }, [activePeer]);
-
-  useEffect(() => {
-    notifEnabledRef.current = notifEnabled;
-  }, [notifEnabled]);
-
-  // Initialize notification permission & saved preference
-  useEffect(() => {
-    if (typeof window === "undefined" || !("Notification" in window)) {
-      setNotifPermission("unsupported");
-      return;
-    }
-    setNotifPermission(Notification.permission);
-    try {
-      const saved = window.localStorage.getItem("sc_notif_enabled");
-      if (saved === "1" && Notification.permission === "granted") {
-        setNotifEnabled(true);
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const playChime = useCallback(() => {
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext })
-          .webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(660, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
-      gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.26);
-    } catch {
-      // ignore autoplay blocks
-    }
-  }, []);
-
-  const showIncomingNotification = useCallback(
-    async (senderName: string, body: string, tag: string) => {
-      if (!notifEnabledRef.current) return;
-      if (typeof window === "undefined" || !("Notification" in window)) return;
-      if (Notification.permission !== "granted") return;
-
-      playChime();
-      const opts: NotificationOptions & { renotify?: boolean } = {
-        body: body || "Pesan baru",
-        icon: "/icons/icon-192.png",
-        badge: "/icons/icon-192.png",
-        tag,
-        renotify: true,
-        data: { url: "/" },
-      };
-
-      try {
-        if ("serviceWorker" in navigator) {
-          const reg = await navigator.serviceWorker.getRegistration();
-          if (reg) {
-            await reg.showNotification(senderName, opts);
-            return;
-          }
-        }
-        new Notification(senderName, opts);
-      } catch {
-        // ignore notification errors
-      }
-    },
-    [playChime]
-  );
-
-  const handleToggleNotifications = useCallback(async () => {
-    if (typeof window === "undefined" || !("Notification" in window)) {
-      setErrorToast("Browser ini tidak mendukung notifikasi.");
-      return;
-    }
-
-    if (notifEnabled) {
-      setNotifEnabled(false);
-      try {
-        window.localStorage.setItem("sc_notif_enabled", "0");
-      } catch {
-        // ignore
-      }
-      return;
-    }
-
-    let perm = Notification.permission;
-    if (perm === "default") {
-      perm = await Notification.requestPermission();
-      setNotifPermission(perm);
-    }
-
-    if (perm !== "granted") {
-      setErrorToast(
-        "Izin notifikasi ditolak. Aktifkan di pengaturan browser Android Anda."
-      );
-      return;
-    }
-
-    setNotifEnabled(true);
-    try {
-      window.localStorage.setItem("sc_notif_enabled", "1");
-    } catch {
-      // ignore
-    }
-
-    // Send a quick confirmation notification
-    void showIncomingNotification(
-      "SecondChat",
-      "Notifikasi pesan aktif! Anda akan diberi tahu saat ada pesan baru.",
-      "secondchat-test"
-    );
-  }, [notifEnabled, showIncomingNotification]);
-
-  // Update browser tab title badge with unread count
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const totalUnread = threads.reduce((sum, t) => sum + (t.unreadCount || 0), 0);
-    document.title =
-      totalUnread > 0 ? `(${totalUnread}) Brigade State` : "Brigade State";
-    return () => {
-      document.title = "Brigade State";
-    };
-  }, [threads]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -561,54 +415,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         if (requestId !== reqSeqRef.current) return;
 
         if (data.ok) {
-          const nextThreads: ThreadSummary[] = Array.isArray(data.threads)
-            ? data.threads
-            : [];
-          setThreads(nextThreads);
-
-          // Detect new incoming messages for background notifications
-          if (!threadsBootstrappedRef.current) {
-            for (const t of nextThreads) {
-              lastSeenThreadTsRef.current.set(t.peer.username, t.lastTimestamp);
-            }
-            threadsBootstrappedRef.current = true;
-          } else {
-            for (const t of nextThreads) {
-              const prevTs =
-                lastSeenThreadTsRef.current.get(t.peer.username) ?? 0;
-              if (t.lastTimestamp > prevTs) {
-                lastSeenThreadTsRef.current.set(
-                  t.peer.username,
-                  t.lastTimestamp
-                );
-                const isIncoming = !t.lastFromMe;
-                const tabHidden =
-                  typeof document !== "undefined" && document.hidden;
-                const viewingOther =
-                  activePeerRef.current?.username !== t.peer.username;
-
-                if (isIncoming && (tabHidden || viewingOther)) {
-                  const bodyText =
-                    t.lastMediaType === "image"
-                      ? `📷 Foto${t.lastMessage ? `: ${t.lastMessage}` : ""}`
-                      : t.lastMediaType === "video"
-                      ? `🎥 Video${t.lastMessage ? `: ${t.lastMessage}` : ""}`
-                      : t.lastMediaType === "audio"
-                      ? "🎤 Pesan suara"
-                      : t.lastMediaType === "file"
-                      ? `📎 File${t.lastMessage ? `: ${t.lastMessage}` : ""}`
-                      : t.lastMessage || "Pesan baru";
-
-                  void showIncomingNotification(
-                    t.peer.displayName,
-                    bodyText,
-                    `sc-msg-${t.peer.username}`
-                  );
-                }
-              }
-            }
-          }
-
+          setThreads(Array.isArray(data.threads) ? data.threads : []);
           if (peerUsername) {
             const incoming: ChatMessage[] = Array.isArray(data.messages)
               ? data.messages
@@ -642,7 +449,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         if (showThreadSpinner) setLoadingThreads(false);
       }
     },
-    [showIncomingNotification]
+    []
   );
 
   // Poll threads & active conversation when logged in
@@ -1694,29 +1501,6 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
           </button>
 
           <div className="flex items-center gap-1">
-            {notifPermission !== "unsupported" && (
-              <button
-                type="button"
-                onClick={() => void handleToggleNotifications()}
-                title={
-                  notifEnabled
-                    ? "Matikan notifikasi pesan"
-                    : "Aktifkan notifikasi pesan"
-                }
-                className={[
-                  "flex h-9 w-9 items-center justify-center rounded-full transition cursor-pointer",
-                  notifEnabled
-                    ? "bg-[#00a884]/20 text-[#00a884] hover:bg-[#00a884]/30"
-                    : "text-[#aebac1] hover:bg-white/10 hover:text-white",
-                ].join(" ")}
-              >
-                {notifEnabled ? (
-                  <Bell className="h-[18px] w-[18px]" />
-                ) : (
-                  <BellOff className="h-[18px] w-[18px]" />
-                )}
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setShowNewChatPicker((v) => !v)}

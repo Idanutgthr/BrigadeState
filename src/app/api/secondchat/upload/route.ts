@@ -7,6 +7,8 @@ import {
   type MediaCategory,
 } from "@/lib/secondchat";
 
+export const preferredRegion = "sin1";
+
 const MAX_FILE_BYTES = 4 * 1024 * 1024; // 4 MB (batas serverless Vercel)
 
 const IMAGE_MIMES = new Set([

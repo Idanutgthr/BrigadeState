@@ -167,7 +167,30 @@ const globalCache = globalThis as unknown as {
   __secondChatStoreMtime?: number;
   __secondChatEncBuffers?: Map<string, Buffer>;
   __secondChatSupaSeeded?: boolean;
+  __secondChatUsersCache?: { map: Record<string, StoredUser>; fetchedAt: number };
 };
+
+const USERS_CACHE_TTL_MS = 20_000;
+
+function invalidateUsersCache() {
+  globalCache.__secondChatUsersCache = undefined;
+}
+
+async function getSupabaseUsersMap(): Promise<Record<string, StoredUser>> {
+  const now = Date.now();
+  const cached = globalCache.__secondChatUsersCache;
+  if (cached && now - cached.fetchedAt < USERS_CACHE_TTL_MS) {
+    return cached.map;
+  }
+  const res = await supabaseRest<DbUserRow[]>("/sc_users?select=*");
+  const map: Record<string, StoredUser> = {};
+  if (res.ok && res.data) {
+    for (const r of res.data) map[r.username] = mapUserRow(r);
+    globalCache.__secondChatUsersCache = { map, fetchedAt: now };
+    return map;
+  }
+  return cached?.map ?? {};
+}
 
 const encryptedBuffers =
   globalCache.__secondChatEncBuffers ?? new Map<string, Buffer>();
@@ -522,19 +545,29 @@ function buildReplyFromParent(
 
 /* ==================== USERS & AUTH ==================== */
 
+export function getAuthenticatedSecondChatUsername(
+  request: NextRequest
+): string | null {
+  const token = request.cookies.get(SECONDCHAT_COOKIE_NAME)?.value;
+  return verifySecondChatSessionToken(token);
+}
+
 export async function getAuthenticatedSecondChatUser(
   request: NextRequest
 ): Promise<SecondChatPublicUser | null> {
-  const token = request.cookies.get(SECONDCHAT_COOKIE_NAME)?.value;
-  const username = verifySecondChatSessionToken(token);
+  const username = getAuthenticatedSecondChatUsername(request);
   if (!username) return null;
 
   if (isSupabaseEnabled()) {
-    await ensureSupabaseSeeded();
+    const usersMap = await getSupabaseUsersMap();
+    const user = usersMap[username];
+    if (user) return toPublicUser(user);
+    // Fallback fresh lookup in case user was just created on another instance
     const res = await supabaseRest<DbUserRow[]>(
       `/sc_users?username=eq.${encodeURIComponent(username)}&limit=1`
     );
     if (!res.ok || !res.data?.[0]) return null;
+    invalidateUsersCache();
     return toPublicUser(mapUserRow(res.data[0]));
   }
 
@@ -641,6 +674,7 @@ export async function createSecondChatUser(input: {
     if (!insert.ok) {
       return { ok: false, error: insert.error ?? "Gagal menyimpan user ke Supabase." };
     }
+    invalidateUsersCache();
     return { ok: true, user: toPublicUser(user) };
   }
 
@@ -651,6 +685,122 @@ export async function createSecondChatUser(input: {
   state.users[username] = user;
   saveLocalState(state);
   return { ok: true, user: toPublicUser(user) };
+}
+
+/* ==================== FAST COMBINED BUNDLE (1 ROUND TRIP) ==================== */
+
+export async function getSecondChatBundle(input: {
+  username: string;
+  peerUsername?: string | null;
+  markRead?: boolean;
+}): Promise<{
+  me: SecondChatPublicUser | null;
+  peer: SecondChatPublicUser | null;
+  threads: ChatThreadSummary[];
+  messages: SecondChatMessage[];
+}> {
+  let usersMap: Record<string, StoredUser> = {};
+  let allMessages: StoredMessage[] = [];
+
+  if (isSupabaseEnabled()) {
+    const u = encodeURIComponent(input.username);
+    const [uMap, msgsRes] = await Promise.all([
+      getSupabaseUsersMap(),
+      supabaseRest<DbMessageRow[]>(
+        `/sc_messages?or=(sender.eq.${u},recipient.eq.${u})&order=timestamp.desc&limit=500`
+      ),
+    ]);
+    usersMap = uMap;
+    if (msgsRes.ok && msgsRes.data) {
+      allMessages = msgsRes.data.map(mapMessageRow);
+    }
+  } else {
+    const state = loadLocalState();
+    usersMap = state.users;
+    allMessages = state.messages;
+  }
+
+  const meStored = usersMap[input.username];
+  const me = meStored ? toPublicUser(meStored) : null;
+
+  const peerUsername = input.peerUsername ?? null;
+  let hasUnreadFromPeer = false;
+
+  if (input.markRead && peerUsername) {
+    for (const msg of allMessages) {
+      if (msg.to === input.username && msg.from === peerUsername && !msg.read) {
+        msg.read = true;
+        hasUnreadFromPeer = true;
+      }
+    }
+    if (hasUnreadFromPeer) {
+      // Only issue PATCH when there actually is an unread message (non-blocking)
+      void markThreadRead(input.username, peerUsername);
+    }
+  }
+
+  // Build threads summary from the same fetched dataset
+  const threadMap = new Map<
+    string,
+    { latest: StoredMessage; unreadCount: number }
+  >();
+
+  for (const msg of allMessages) {
+    if (msg.from !== input.username && msg.to !== input.username) continue;
+    if (msg.deletedFor?.includes(input.username)) continue;
+    const other = msg.from === input.username ? msg.to : msg.from;
+    const existing = threadMap.get(other);
+    const isUnreadIncoming = msg.to === input.username && !msg.read;
+
+    if (!existing) {
+      threadMap.set(other, {
+        latest: msg,
+        unreadCount: isUnreadIncoming ? 1 : 0,
+      });
+    } else {
+      if (msg.timestamp >= existing.latest.timestamp) {
+        existing.latest = msg;
+      }
+      if (isUnreadIncoming) existing.unreadCount += 1;
+    }
+  }
+
+  const threads: ChatThreadSummary[] = [];
+  for (const [other, entry] of threadMap.entries()) {
+    const peerUser = usersMap[other];
+    if (!peerUser) continue;
+    const decrypted = decryptStoredMessage(entry.latest);
+    threads.push({
+      peer: toPublicUser(peerUser),
+      lastMessage: decrypted.text,
+      lastMediaType: decrypted.mediaType,
+      lastFromMe: decrypted.from === input.username,
+      lastRead: decrypted.read,
+      lastTimestamp: decrypted.timestamp,
+      unreadCount: entry.unreadCount,
+    });
+  }
+  threads.sort((a, b) => b.lastTimestamp - a.lastTimestamp);
+
+  let peer: SecondChatPublicUser | null = null;
+  let messages: SecondChatMessage[] = [];
+  if (peerUsername) {
+    const pStored = usersMap[peerUsername];
+    if (pStored) {
+      peer = toPublicUser(pStored);
+      messages = allMessages
+        .filter(
+          (m) =>
+            ((m.from === input.username && m.to === peerUsername) ||
+              (m.from === peerUsername && m.to === input.username)) &&
+            !m.deletedFor?.includes(input.username)
+        )
+        .sort((a, b) => a.timestamp - b.timestamp)
+        .map(decryptStoredMessage);
+    }
+  }
+
+  return { me, peer, threads, messages };
 }
 
 /* ==================== THREADS & MESSAGES ==================== */
@@ -1358,6 +1508,7 @@ export async function updateUserProfile(input: {
       `/sc_users?username=eq.${encodeURIComponent(input.username)}`,
       { method: "PATCH", body: JSON.stringify(patchBody) }
     );
+    invalidateUsersCache();
 
     const refreshed = await supabaseRest<DbUserRow[]>(
       `/sc_users?username=eq.${encodeURIComponent(input.username)}&limit=1`

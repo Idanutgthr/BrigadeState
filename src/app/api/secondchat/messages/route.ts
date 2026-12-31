@@ -5,19 +5,21 @@ import {
   deleteMessage,
   editEncryptedMessage,
   getAuthenticatedSecondChatUser,
-  getChatThreads,
-  getConversationWithPeer,
-  markThreadRead,
+  getAuthenticatedSecondChatUsername,
+  getSecondChatBundle,
   normalizeUsername,
 } from "@/lib/secondchat";
+
+export const preferredRegion = "sin1";
 
 export async function GET(request: NextRequest) {
   if (!requireBrigadeAuth(request)) {
     return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const me = await getAuthenticatedSecondChatUser(request);
-  if (!me) {
+  // Verify HMAC-signed SecondChat cookie locally (0 DB round trips!)
+  const username = getAuthenticatedSecondChatUsername(request);
+  if (!username) {
     return NextResponse.json(
       { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
       { status: 401 }
@@ -29,29 +31,29 @@ export async function GET(request: NextRequest) {
     request.nextUrl.searchParams.get("markRead") === "1" ||
     request.nextUrl.searchParams.get("markRead") === "true";
 
-  const threads = await getChatThreads(me.username);
-
-  if (!peerParam) {
-    return NextResponse.json(
-      { ok: true, me, threads },
-      { status: 200, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-
-  const peerUsername = normalizeUsername(peerParam);
-  if (!peerUsername || peerUsername === me.username) {
+  const peerUsername = peerParam ? normalizeUsername(peerParam) : null;
+  if (peerParam && (!peerUsername || peerUsername === username)) {
     return NextResponse.json(
       { ok: false, error: "Pengguna tujuan tidak valid." },
       { status: 400 }
     );
   }
 
-  if (shouldMarkRead) {
-    await markThreadRead(me.username, peerUsername);
+  // Single fast query bundle (replaces ~9 sequential round trips!)
+  const bundle = await getSecondChatBundle({
+    username,
+    peerUsername,
+    markRead: shouldMarkRead,
+  });
+
+  if (!bundle.me) {
+    return NextResponse.json(
+      { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
+      { status: 401 }
+    );
   }
 
-  const conversation = await getConversationWithPeer(me.username, peerUsername);
-  if (!conversation.peer) {
+  if (peerParam && !bundle.peer) {
     return NextResponse.json(
       { ok: false, error: "Pengguna tidak ditemukan." },
       { status: 404 }
@@ -59,13 +61,19 @@ export async function GET(request: NextRequest) {
   }
 
   return NextResponse.json(
-    {
-      ok: true,
-      me,
-      peer: conversation.peer,
-      messages: conversation.messages,
-      threads: await getChatThreads(me.username),
-    },
+    peerParam
+      ? {
+          ok: true,
+          me: bundle.me,
+          peer: bundle.peer,
+          messages: bundle.messages,
+          threads: bundle.threads,
+        }
+      : {
+          ok: true,
+          me: bundle.me,
+          threads: bundle.threads,
+        },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
 }

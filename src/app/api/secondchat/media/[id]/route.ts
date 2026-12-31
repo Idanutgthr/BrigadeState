@@ -5,6 +5,8 @@ import {
   getDecryptedMediaForUser,
 } from "@/lib/secondchat";
 
+export const preferredRegion = "sin1";
+
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -36,7 +38,7 @@ export async function GET(
   const baseHeaders: Record<string, string> = {
     "Content-Type": mimeType,
     "Accept-Ranges": "bytes",
-    "Cache-Control": "private, no-store",
+    "Cache-Control": "private, max-age=86400, immutable",
     "X-Content-Type-Options": "nosniff",
   };
 

@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireBrigadeAuth } from "@/lib/openwa";
 import {
+  checkRateLimit,
+  clearAttempts,
+  recordFailedAttempt,
+} from "@/lib/rate-limit";
+import {
+  changeUserPin,
   getAuthenticatedSecondChatUser,
   updateUserProfile,
 } from "@/lib/secondchat";
@@ -100,6 +106,61 @@ export async function PATCH(request: NextRequest) {
 
   return NextResponse.json(
     { ok: true, user: result.user },
+    { status: 200, headers: { "Cache-Control": "no-store" } }
+  );
+}
+
+export async function PUT(request: NextRequest) {
+  if (!requireBrigadeAuth(request)) {
+    return NextResponse.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const me = await getAuthenticatedSecondChatUser(request);
+  if (!me) {
+    return NextResponse.json(
+      { ok: false, error: "SECONDCHAT_LOGIN_REQUIRED" },
+      { status: 401 }
+    );
+  }
+
+  const limitKey = `sc:pinchange:${me.username}`;
+  const limit = checkRateLimit(limitKey);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: `Terlalu banyak percobaan. Coba lagi dalam ${limit.retryAfterSeconds} detik.`,
+      },
+      { status: 429, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  let body: { currentPin?: string; newPin?: string };
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ ok: false, error: "INVALID_JSON" }, { status: 400 });
+  }
+
+  const result = await changeUserPin({
+    username: me.username,
+    currentPin: (body.currentPin ?? "").trim(),
+    newPin: (body.newPin ?? "").trim(),
+  });
+
+  if (!result.ok) {
+    if (result.error === "PIN lama salah.") {
+      recordFailedAttempt(limitKey);
+    }
+    return NextResponse.json(
+      { ok: false, error: result.error },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  clearAttempts(limitKey);
+  return NextResponse.json(
+    { ok: true },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
 }

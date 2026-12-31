@@ -1538,6 +1538,57 @@ export async function updateUserProfile(input: {
   return { ok: true, user: toPublicUser(user) };
 }
 
+export async function changeUserPin(input: {
+  username: string;
+  currentPin: string;
+  newPin: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!/^\d{6}$/.test(input.currentPin)) {
+    return { ok: false, error: "PIN lama wajib 6 digit angka." };
+  }
+  if (!/^\d{6}$/.test(input.newPin)) {
+    return { ok: false, error: "PIN baru wajib 6 digit angka." };
+  }
+  if (input.currentPin === input.newPin) {
+    return { ok: false, error: "PIN baru tidak boleh sama dengan PIN lama." };
+  }
+
+  if (isSupabaseEnabled()) {
+    const res = await supabaseRest<DbUserRow[]>(
+      `/sc_users?username=eq.${encodeURIComponent(input.username)}&limit=1`
+    );
+    if (!res.ok || !res.data?.[0]) {
+      return { ok: false, error: "Pengguna tidak ditemukan." };
+    }
+    const stored = mapUserRow(res.data[0]);
+    if (!verifyUserPin(input.currentPin, stored.pinHash)) {
+      return { ok: false, error: "PIN lama salah." };
+    }
+
+    const nextHash = hashUserPin(input.newPin);
+    const patch = await supabaseRest(
+      `/sc_users?username=eq.${encodeURIComponent(input.username)}`,
+      { method: "PATCH", body: JSON.stringify({ pin_hash: nextHash }) }
+    );
+    if (!patch.ok) {
+      return { ok: false, error: patch.error ?? "Gagal memperbarui PIN." };
+    }
+    invalidateUsersCache();
+    return { ok: true };
+  }
+
+  const state = loadLocalState();
+  const user = state.users[input.username];
+  if (!user) return { ok: false, error: "Pengguna tidak ditemukan." };
+  if (!verifyUserPin(input.currentPin, user.pinHash)) {
+    return { ok: false, error: "PIN lama salah." };
+  }
+  user.pinHash = hashUserPin(input.newPin);
+  state.users[input.username] = user;
+  saveLocalState(state);
+  return { ok: true };
+}
+
 /* ==================== 24H STATUS ==================== */
 
 export async function listActiveStatuses(): Promise<SecondChatStatus[]> {

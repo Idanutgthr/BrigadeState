@@ -66,6 +66,8 @@ export function SecondChatCallOverlay({
   );
   const [error, setError] = useState<string | null>(null);
   const [duration, setDuration] = useState(0);
+  const [iceDebug, setIceDebug] = useState("init");
+  const [audioBlocked, setAudioBlocked] = useState(false);
 
   const [muted, setMuted] = useState(false);
   const [camOff, setCamOff] = useState(session.mode === "audio");
@@ -175,15 +177,37 @@ export function SecondChatCallOverlay({
     const stream = remoteStreamRef.current;
     if (!stream) return;
     if (session.mode === "video" && remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = stream;
+      if (remoteVideoRef.current.srcObject !== stream) {
+        remoteVideoRef.current.srcObject = stream;
+      }
       void remoteVideoRef.current.play().catch(() => undefined);
     }
     if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = stream;
+      if (remoteAudioRef.current.srcObject !== stream) {
+        remoteAudioRef.current.srcObject = stream;
+      }
       remoteAudioRef.current.muted = false;
-      void remoteAudioRef.current.play().catch(() => undefined);
+      remoteAudioRef.current
+        .play()
+        .then(() => setAudioBlocked(false))
+        .catch(() => setAudioBlocked(true));
     }
   }, [session.mode]);
+
+  // Always re-bind local & remote video/audio refs whenever phase/camOff changes
+  useEffect(() => {
+    if (
+      session.mode === "video" &&
+      localVideoRef.current &&
+      localStreamRef.current
+    ) {
+      if (localVideoRef.current.srcObject !== localStreamRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+      }
+      void localVideoRef.current.play().catch(() => undefined);
+    }
+    bindRemoteMedia();
+  }, [phase, camOff, session.mode, bindRemoteMedia]);
 
   const attachRemoteTrack = useCallback(
     (track: MediaStreamTrack, streams: readonly MediaStream[]) => {
@@ -333,7 +357,16 @@ export function SecondChatCallOverlay({
         }
       };
 
+      pc.oniceconnectionstatechange = () => {
+        setIceDebug(
+          `${pc.iceConnectionState} · V${remoteStreamRef.current?.getVideoTracks().length ?? 0} A${remoteStreamRef.current?.getAudioTracks().length ?? 0}`
+        );
+      };
+
       pc.onconnectionstatechange = () => {
+        setIceDebug(
+          `${pc.connectionState}/${pc.iceConnectionState} · V${remoteStreamRef.current?.getVideoTracks().length ?? 0} A${remoteStreamRef.current?.getAudioTracks().length ?? 0}`
+        );
         if (pc.connectionState === "connected") {
           bindRemoteMedia();
           setPhase("connected");
@@ -341,9 +374,9 @@ export function SecondChatCallOverlay({
           startDurationTimer();
         } else if (pc.connectionState === "failed") {
           setError(
-            "Jaringan memblokir koneksi P2P langsung (NAT ketat). Coba pakai Wi-Fi atau tambahkan server TURN."
+            "Jaringan memblokir koneksi P2P langsung (NAT ketat). Tambahkan server TURN di Vercel."
           );
-          setTimeout(() => finishAndClose("Koneksi panggilan gagal"), 2200);
+          setTimeout(() => finishAndClose("Koneksi panggilan gagal"), 2600);
         } else if (pc.connectionState === "disconnected") {
           setStatusLabel("Menyambungkan ulang...");
         }
@@ -630,7 +663,7 @@ export function SecondChatCallOverlay({
       {/* Gradient scrim for readability */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/70 via-black/25 to-black/80"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/75"
       />
 
       {/* Top Info */}
@@ -666,6 +699,18 @@ export function SecondChatCallOverlay({
         <p className="mt-1 text-sm text-white/75 tabular-nums">
           {phase === "connected" ? formatDuration(duration) : statusLabel}
         </p>
+        <p className="mt-1 font-mono text-[10px] text-white/45">
+          {iceDebug}
+        </p>
+        {audioBlocked && (
+          <button
+            type="button"
+            onClick={() => bindRemoteMedia()}
+            className="mt-2 rounded-full bg-[#00a884] px-3.5 py-1 text-xs font-semibold text-[#111b21] cursor-pointer"
+          >
+            Ketuk untuk aktifkan suara
+          </button>
+        )}
         {error && <p className="mt-3 text-xs text-red-400">{error}</p>}
       </div>
 

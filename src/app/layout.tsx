@@ -20,6 +20,14 @@ export const metadata: Metadata = {
   title: "Brigade State",
   description: "Brigade State — Sistem Informasi Terpadu Akademi Kepolisian",
   robots: { index: false, follow: false },
+  appleWebApp: {
+    capable: true,
+    title: "Brigade State",
+    statusBarStyle: "black-translucent",
+  },
+  icons: {
+    apple: "/images/logo-akpol.png",
+  },
 };
 
 export const viewport: Viewport = {

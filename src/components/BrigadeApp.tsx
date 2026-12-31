@@ -68,6 +68,11 @@ const APP_SLOTS: Array<{ id: string; label: string; app?: Exclude<EmbeddedApp, n
   { id: "slot-6", label: "APK ICON" },
 ];
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
 const EASE_ELEGANT = [0.22, 1, 0.36, 1] as const;
 
 const slide3ItemVariants: Variants = {
@@ -173,6 +178,71 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
   }, [activeApp]);
 
   const hiddenInputRef = useRef<HTMLInputElement>(null);
+  const installPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
+  const [installNotice, setInstallNotice] = useState<string | null>(null);
+
+  // Register lightweight service worker & listen for Android install prompt
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    }
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      installPromptRef.current = e as BeforeInstallPromptEvent;
+    };
+
+    const onInstalled = () => {
+      installPromptRef.current = null;
+      setInstallNotice("Pintasan Brigade State berhasil ditambahkan ke beranda!");
+      setTimeout(() => setInstallNotice(null), 3500);
+    };
+
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+
+  const handleInstallShortcut = useCallback(async () => {
+    const isStandalone =
+      typeof window !== "undefined" &&
+      (window.matchMedia("(display-mode: standalone)").matches ||
+        (window.navigator as Navigator & { standalone?: boolean }).standalone ===
+          true);
+
+    if (isStandalone) {
+      setInstallNotice("Pintasan Brigade State sudah terpasang di beranda.");
+      setTimeout(() => setInstallNotice(null), 3200);
+      return;
+    }
+
+    const promptEvent = installPromptRef.current;
+    if (promptEvent) {
+      try {
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        if (choice.outcome === "accepted") {
+          installPromptRef.current = null;
+        }
+      } catch {
+        setInstallNotice(
+          "Ketuk menu titik tiga (⋮) di browser lalu pilih 'Tambahkan ke layar utama'."
+        );
+        setTimeout(() => setInstallNotice(null), 5000);
+      }
+      return;
+    }
+
+    setInstallNotice(
+      "Untuk menambah pintasan: ketuk menu browser (⋮ di Chrome / Bagikan di Safari) → pilih 'Tambahkan ke layar utama'."
+    );
+    setTimeout(() => setInstallNotice(null), 5500);
+  }, []);
 
   // Live clock for Slide 3
   useEffect(() => {
@@ -676,9 +746,14 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                 animate="visible"
                 className="relative flex w-full items-center justify-center pt-2"
               >
-                <h1 className="font-sans text-lg sm:text-xl md:text-[1.65rem] font-bold tracking-[0.14em] text-white uppercase pl-[0.14em]">
+                <button
+                  type="button"
+                  onClick={() => void handleInstallShortcut()}
+                  title="Ketuk untuk menambahkan pintasan ke beranda Android"
+                  className="font-sans text-lg sm:text-xl md:text-[1.65rem] font-bold tracking-[0.14em] text-white uppercase pl-[0.14em] transition-opacity duration-200 hover:opacity-80 active:scale-[0.98] cursor-pointer focus:outline-none"
+                >
                   BRIGADE STATE
-                </h1>
+                </button>
 
                 {/* Minimalist Security Lock / Sign Out Button */}
                 <button
@@ -815,6 +890,22 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                       {clock.date || "\u00A0"}
                     </motion.div>
                   </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Install Shortcut Notice Toast */}
+            <AnimatePresence>
+              {installNotice && !activeApp && (
+                <motion.div
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 12 }}
+                  transition={{ duration: 0.25 }}
+                  onClick={() => setInstallNotice(null)}
+                  className="fixed inset-x-4 bottom-12 z-40 mx-auto max-w-sm rounded-2xl border border-white/20 bg-[#18181b]/95 px-4 py-3 text-center text-xs leading-relaxed text-white shadow-2xl backdrop-blur-md cursor-pointer"
+                >
+                  {installNotice}
                 </motion.div>
               )}
             </AnimatePresence>

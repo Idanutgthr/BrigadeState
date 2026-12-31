@@ -635,7 +635,7 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
             className={[
               "z-10 flex w-full flex-col justify-between overflow-hidden",
               activeApp
-                ? "fixed inset-x-0 top-0 h-[100dvh] px-0 pt-[env(safe-area-inset-top)] pb-0 sm:px-6 sm:py-4 md:px-10 md:py-6 bg-black sm:bg-transparent"
+                ? "fixed inset-x-0 top-0 h-[100dvh] px-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-7 sm:py-6 md:px-12 md:py-8 bg-black sm:bg-transparent"
                 : "relative min-h-[100dvh] px-6 py-8 sm:px-10 sm:py-10 md:px-16 md:py-12",
             ].join(" ")}
           >
@@ -646,7 +646,7 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                 initial={{ opacity: 0, y: -10 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.45, ease: EASE_ELEGANT }}
-                className="flex w-full shrink-0 items-center justify-between px-3.5 py-2.5 sm:px-0 sm:pt-0 sm:pb-4 bg-black/80 sm:bg-transparent"
+                className="flex w-full shrink-0 items-center justify-between px-1.5 pt-0.5 pb-2.5 sm:px-0 sm:pt-0 sm:pb-5 bg-transparent"
               >
                 <h1 className="font-sans text-sm sm:text-2xl md:text-[1.95rem] font-bold tracking-[0.08em] text-white uppercase">
                   BRIGADE STATE
@@ -703,7 +703,7 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 14, scale: 0.985 }}
                   transition={{ duration: 0.4, ease: EASE_ELEGANT }}
-                  className="relative flex flex-1 min-h-0 w-full flex-col overflow-hidden rounded-none sm:rounded-[28px] border-0 sm:border-[10px] sm:border-[#2c2c2e]/85 bg-[#111b21] shadow-none sm:shadow-[0_28px_90px_rgba(0,0,0,0.85)]"
+                  className="relative flex flex-1 min-h-0 w-full flex-col overflow-hidden rounded-[18px] sm:rounded-[26px] border-[3px] sm:border-[8px] border-[#2c2c2e]/85 bg-[#111b21] shadow-[0_20px_60px_rgba(0,0,0,0.8)] sm:shadow-[0_28px_90px_rgba(0,0,0,0.85)]"
                 >
                   {activeApp === "whatsapp" ? (
                     <WhatsAppApp

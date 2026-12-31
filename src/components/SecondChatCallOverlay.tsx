@@ -724,7 +724,6 @@ export function SecondChatCallOverlay({
             playsInline
             className={[
               "h-full w-full object-cover",
-              facing === "user" ? "scale-x-[-1]" : "",
               camOff ? "opacity-0" : "opacity-100",
             ].join(" ")}
           />

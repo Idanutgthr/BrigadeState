@@ -38,6 +38,10 @@ import {
   SecondChatCallOverlay,
   type ActiveCallSession,
 } from "@/components/SecondChatCallOverlay";
+import {
+  isSecondChatPermissionsDone,
+  SecondChatPermissionsGate,
+} from "@/components/SecondChatPermissionsGate";
 import { SecondChatProfileModal } from "@/components/SecondChatProfileModal";
 import { SecondChatStatusView } from "@/components/SecondChatStatusView";
 import {
@@ -267,6 +271,7 @@ function PinDotsInput({
 
 export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   const [initializing, setInitializing] = useState(true);
+  const [permsReady, setPermsReady] = useState(true);
   const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
   const [directory, setDirectory] = useState<PublicUser[]>([]);
 
@@ -372,8 +377,9 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     }
   }, []);
 
-  // Bootstrap session + user directory
+  // Bootstrap session + user directory + check pre-entry permissions
   useEffect(() => {
+    setPermsReady(isSecondChatPermissionsDone());
     const boot = async () => {
       try {
         const [authRes] = await Promise.all([
@@ -1339,6 +1345,16 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
         <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#00a884]" />
         <span className="text-sm">Memuat SecondChat...</span>
       </div>
+    );
+  }
+
+  /* ========================== PRE-ENTRY PERMISSIONS PROMPT ========================== */
+  if (!permsReady) {
+    return (
+      <SecondChatPermissionsGate
+        embedded={embedded}
+        onComplete={() => setPermsReady(true)}
+      />
     );
   }
 

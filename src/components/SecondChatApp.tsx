@@ -23,15 +23,21 @@ import {
   Mic,
   Paperclip,
   Pencil,
+  Phone,
   Search,
   Send,
   ShieldCheck,
   Smile,
   Trash2,
   UserPlus,
+  Video,
   X,
 } from "lucide-react";
 import { SecondChatCameraModal } from "@/components/SecondChatCameraModal";
+import {
+  SecondChatCallOverlay,
+  type ActiveCallSession,
+} from "@/components/SecondChatCallOverlay";
 import { SecondChatProfileModal } from "@/components/SecondChatProfileModal";
 import { SecondChatStatusView } from "@/components/SecondChatStatusView";
 import {
@@ -331,6 +337,7 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   const [notifEnabled, setNotifEnabled] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
   const [notifNotice, setNotifNotice] = useState<string | null>(null);
+  const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   const prevUnreadTotalRef = useRef(0);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
@@ -669,6 +676,41 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     }
     prevUnreadTotalRef.current = totalUnread;
   }, [currentUser, threads]);
+
+  // Poll for incoming Voice / Video calls when logged in and idle
+  useEffect(() => {
+    if (!currentUser || activeCall) return;
+    const checkIncoming = async () => {
+      try {
+        const res = await fetch("/api/secondchat/calls", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const inc = data.incoming;
+        if (!inc || !inc.id || !inc.caller) return;
+        const callerUser =
+          directory.find((u) => u.username === inc.caller) ?? {
+            username: inc.caller,
+            displayName: inc.caller,
+            bio: "Brigade State",
+            avatarColor: "#00a884",
+            initials: String(inc.caller[0] ?? "?").toUpperCase(),
+            createdAt: Date.now(),
+          };
+        setActiveCall({
+          role: "callee",
+          mode: inc.mode === "video" ? "video" : "audio",
+          peer: callerUser,
+          callId: inc.id,
+          initialOffer: inc.offer ?? null,
+        });
+      } catch {
+        // silent poll
+      }
+    };
+
+    const timer = setInterval(() => void checkIncoming(), 3000);
+    return () => clearInterval(timer);
+  }, [activeCall, currentUser, directory]);
 
   const urlBase64ToUint8Array = (base64String: string) => {
     const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -1985,9 +2027,39 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
                 </div>
               </div>
 
-              <div className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[#0a332c] px-2.5 py-1 text-[10px] font-semibold tracking-wider text-[#00a884] uppercase">
-                <Lock className="h-3 w-3" />
-                <span>AES-256-GCM</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveCall({
+                      role: "caller",
+                      mode: "video",
+                      peer: activePeer,
+                    })
+                  }
+                  title="Video Call"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#aebac1] transition hover:bg-white/10 hover:text-[#00a884] cursor-pointer"
+                >
+                  <Video className="h-[19px] w-[19px]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveCall({
+                      role: "caller",
+                      mode: "audio",
+                      peer: activePeer,
+                    })
+                  }
+                  title="Voice Call"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#aebac1] transition hover:bg-white/10 hover:text-[#00a884] cursor-pointer"
+                >
+                  <Phone className="h-[17px] w-[17px]" />
+                </button>
+                <div className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[#0a332c] px-2.5 py-1 ml-1 text-[10px] font-semibold tracking-wider text-[#00a884] uppercase">
+                  <Lock className="h-3 w-3" />
+                  <span>AES-256-GCM</span>
+                </div>
               </div>
             </header>
 
@@ -2553,6 +2625,14 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Active Voice / Video Call Overlay */}
+      {activeCall && (
+        <SecondChatCallOverlay
+          session={activeCall}
+          onClose={() => setActiveCall(null)}
+        />
       )}
 
       {/* Edit Profile Modal */}

@@ -1,0 +1,607 @@
+"use client";
+
+import {
+  Mic,
+  MicOff,
+  Phone,
+  PhoneOff,
+  RefreshCw,
+  Video,
+  VideoOff,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ProfileUser } from "@/components/SecondChatProfileModal";
+
+export interface ActiveCallSession {
+  role: "caller" | "callee";
+  mode: "audio" | "video";
+  peer: ProfileUser;
+  callId?: string;
+  initialOffer?: RTCSessionDescriptionInit | null;
+}
+
+interface SecondChatCallOverlayProps {
+  session: ActiveCallSession;
+  onClose: () => void;
+}
+
+const RTC_CONFIG: RTCConfiguration = {
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+  ],
+};
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+export function SecondChatCallOverlay({
+  session,
+  onClose,
+}: SecondChatCallOverlayProps) {
+  const [phase, setPhase] = useState<
+    "outgoing" | "incoming" | "connecting" | "connected" | "ended"
+  >(session.role === "caller" ? "outgoing" : "incoming");
+  const [statusLabel, setStatusLabel] = useState(
+    session.role === "caller" ? "Memanggil..." : "Panggilan masuk"
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [duration, setDuration] = useState(0);
+
+  const [muted, setMuted] = useState(false);
+  const [camOff, setCamOff] = useState(session.mode === "audio");
+  const [facing, setFacing] = useState<"user" | "environment">("user");
+
+  const localVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement>(null);
+
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const callIdRef = useRef<string | undefined>(session.callId);
+  const addedCandidatesRef = useRef<Set<string>>(new Set());
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const durationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const closedRef = useRef(false);
+
+  const cleanup = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (durationTimerRef.current) {
+      clearInterval(durationTimerRef.current);
+      durationTimerRef.current = null;
+    }
+    if (pcRef.current) {
+      try {
+        pcRef.current.onicecandidate = null;
+        pcRef.current.ontrack = null;
+        pcRef.current.close();
+      } catch {
+        // ignore
+      }
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      for (const track of localStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      localStreamRef.current = null;
+    }
+  }, []);
+
+  const finishAndClose = useCallback(
+    (label: string) => {
+      if (closedRef.current) return;
+      closedRef.current = true;
+      setPhase("ended");
+      setStatusLabel(label);
+      cleanup();
+      setTimeout(() => onClose(), 1100);
+    },
+    [cleanup, onClose]
+  );
+
+  const startDurationTimer = useCallback(() => {
+    if (durationTimerRef.current) return;
+    durationTimerRef.current = setInterval(() => {
+      setDuration((prev) => prev + 1);
+    }, 1000);
+  }, []);
+
+  const sendIceCandidate = useCallback(async (candidate: RTCIceCandidate) => {
+    const id = callIdRef.current;
+    if (!id) return;
+    try {
+      await fetch("/api/secondchat/calls", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id,
+          action: "ice",
+          candidate: candidate.toJSON(),
+        }),
+      });
+    } catch {
+      // ignore transient ICE errors
+    }
+  }, []);
+
+  const attachRemoteStream = useCallback(
+    (stream: MediaStream) => {
+      if (session.mode === "video" && remoteVideoRef.current) {
+        remoteVideoRef.current.srcObject = stream;
+        void remoteVideoRef.current.play().catch(() => undefined);
+      }
+      if (remoteAudioRef.current) {
+        remoteAudioRef.current.srcObject = stream;
+        void remoteAudioRef.current.play().catch(() => undefined);
+      }
+      setPhase("connected");
+      setStatusLabel("Terhubung");
+      startDurationTimer();
+    },
+    [session.mode, startDurationTimer]
+  );
+
+  const createPeerConnection = useCallback(
+    async (wantVideo: boolean) => {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: wantVideo
+          ? { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } }
+          : false,
+      });
+
+      localStreamRef.current = stream;
+      if (wantVideo && localVideoRef.current) {
+        localVideoRef.current.srcObject = stream;
+        void localVideoRef.current.play().catch(() => undefined);
+      }
+
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      pcRef.current = pc;
+
+      for (const track of stream.getTracks()) {
+        pc.addTrack(track, stream);
+      }
+
+      pc.ontrack = (ev) => {
+        const [remoteStream] = ev.streams;
+        if (remoteStream) {
+          attachRemoteStream(remoteStream);
+        }
+      };
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          void sendIceCandidate(ev.candidate);
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") {
+          setPhase("connected");
+          setStatusLabel("Terhubung");
+          startDurationTimer();
+        } else if (
+          pc.connectionState === "failed" ||
+          pc.connectionState === "disconnected"
+        ) {
+          finishAndClose("Koneksi panggilan terputus");
+        }
+      };
+
+      return pc;
+    },
+    [attachRemoteStream, facing, finishAndClose, sendIceCandidate, startDurationTimer]
+  );
+
+  const addRemoteCandidates = useCallback(
+    async (candidates: RTCIceCandidateInit[]) => {
+      const pc = pcRef.current;
+      if (!pc || !pc.remoteDescription) return;
+      for (const c of candidates) {
+        const sig = JSON.stringify(c);
+        if (addedCandidatesRef.current.has(sig)) continue;
+        addedCandidatesRef.current.add(sig);
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(c));
+        } catch {
+          // ignore duplicate/late candidate
+        }
+      }
+    },
+    []
+  );
+
+  const startCallPolling = useCallback(
+    (id: string) => {
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      pollTimerRef.current = setInterval(async () => {
+        if (closedRef.current) return;
+        try {
+          const res = await fetch(
+            `/api/secondchat/calls?callId=${encodeURIComponent(id)}`,
+            { cache: "no-store" }
+          );
+          if (!res.ok) return;
+          const data = await res.json();
+          const call = data.call;
+          if (!call) return;
+
+          if (call.status === "rejected") {
+            finishAndClose("Panggilan ditolak");
+            return;
+          }
+          if (call.status === "ended" || call.status === "missed") {
+            finishAndClose("Panggilan berakhir");
+            return;
+          }
+
+          const pc = pcRef.current;
+          if (
+            session.role === "caller" &&
+            call.status === "accepted" &&
+            call.answer &&
+            pc &&
+            !pc.remoteDescription
+          ) {
+            setPhase("connecting");
+            setStatusLabel("Menghubungkan...");
+            await pc.setRemoteDescription(new RTCSessionDescription(call.answer));
+          }
+
+          const remoteCands =
+            session.role === "caller"
+              ? call.calleeCandidates ?? []
+              : call.callerCandidates ?? [];
+          await addRemoteCandidates(remoteCands);
+        } catch {
+          // retry next tick
+        }
+      }, 1500);
+    },
+    [addRemoteCandidates, finishAndClose, session.role]
+  );
+
+  // Caller auto-initiates WebRTC offer
+  useEffect(() => {
+    if (session.role !== "caller") return;
+    let active = true;
+
+    const initiate = async () => {
+      try {
+        const pc = await createPeerConnection(session.mode === "video");
+        if (!active) return;
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+
+        const res = await fetch("/api/secondchat/calls", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to: session.peer.username,
+            mode: session.mode,
+            offer,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok || !data.call?.id) {
+          setError(data.error ?? "Gagal memulai panggilan.");
+          setTimeout(() => onClose(), 1800);
+          return;
+        }
+
+        callIdRef.current = data.call.id;
+        setStatusLabel("Berdering...");
+        startCallPolling(data.call.id);
+      } catch {
+        setError("Izin mikrofon/kamera ditolak atau perangkat tidak tersedia.");
+        setTimeout(() => onClose(), 2000);
+      }
+    };
+
+    void initiate();
+    return () => {
+      active = false;
+      cleanup();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Callee polls for caller hangup while ringing
+  useEffect(() => {
+    if (session.role !== "callee" || !session.callId) return;
+    startCallPolling(session.callId);
+    return () => {
+      cleanup();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleAccept = async () => {
+    if (!session.callId || !session.initialOffer) return;
+    setPhase("connecting");
+    setStatusLabel("Menghubungkan...");
+    try {
+      const pc = await createPeerConnection(session.mode === "video");
+      await pc.setRemoteDescription(
+        new RTCSessionDescription(session.initialOffer)
+      );
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      const res = await fetch("/api/secondchat/calls", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: session.callId,
+          action: "accept",
+          answer,
+        }),
+      });
+      const data = await res.json();
+      if (data.ok && data.call?.callerCandidates) {
+        await addRemoteCandidates(data.call.callerCandidates);
+      }
+    } catch {
+      setError("Gagal mengakses mikrofon/kamera.");
+    }
+  };
+
+  const handleReject = async () => {
+    const id = callIdRef.current;
+    if (id) {
+      void fetch("/api/secondchat/calls", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, action: "reject" }),
+      });
+    }
+    finishAndClose("Panggilan ditolak");
+  };
+
+  const handleHangup = async () => {
+    const id = callIdRef.current;
+    if (id) {
+      void fetch("/api/secondchat/calls", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, action: "end" }),
+      });
+    }
+    finishAndClose("Panggilan diakhiri");
+  };
+
+  const toggleMute = () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const next = !muted;
+    for (const track of stream.getAudioTracks()) {
+      track.enabled = !next;
+    }
+    setMuted(next);
+  };
+
+  const toggleCamera = () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const next = !camOff;
+    for (const track of stream.getVideoTracks()) {
+      track.enabled = !next;
+    }
+    setCamOff(next);
+  };
+
+  const flipCamera = async () => {
+    if (session.mode !== "video" || !pcRef.current) return;
+    const nextFacing = facing === "user" ? "environment" : "user";
+    try {
+      const newStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: nextFacing } },
+        audio: false,
+      });
+      const newTrack = newStream.getVideoTracks()[0];
+      if (!newTrack) return;
+
+      const sender = pcRef.current
+        .getSenders()
+        .find((s) => s.track?.kind === "video");
+      if (sender) {
+        await sender.replaceTrack(newTrack);
+      }
+
+      if (localStreamRef.current) {
+        for (const old of localStreamRef.current.getVideoTracks()) {
+          old.stop();
+          localStreamRef.current.removeTrack(old);
+        }
+        localStreamRef.current.addTrack(newTrack);
+      }
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+      }
+      setFacing(nextFacing);
+    } catch {
+      // ignore if single-camera device
+    }
+  };
+
+  const avatarSrc = session.peer.avatarMediaId
+    ? `/api/secondchat/media/${session.peer.avatarMediaId}`
+    : null;
+
+  return (
+    <div className="fixed inset-0 z-[60] flex flex-col items-center justify-between bg-[#0b141a] text-white overflow-hidden">
+      {/* Hidden audio element for voice playback */}
+      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+
+      {/* Fullscreen Remote Video (video mode) */}
+      {session.mode === "video" && (
+        <video
+          ref={remoteVideoRef}
+          autoPlay
+          playsInline
+          className="absolute inset-0 h-full w-full object-cover bg-black"
+        />
+      )}
+
+      {/* Gradient scrim for readability */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/70 via-black/25 to-black/80"
+      />
+
+      {/* Top Info */}
+      <div className="relative z-10 flex w-full flex-col items-center pt-12 sm:pt-14 px-6 text-center">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[10px] font-semibold tracking-widest uppercase text-[#00a884] backdrop-blur-md">
+          {session.mode === "video" ? "Video Call · E2EE" : "Voice Call · E2EE"}
+        </span>
+
+        {session.mode === "audio" || phase !== "connected" ? (
+          <div
+            className={[
+              "mt-8 flex h-28 w-28 sm:h-32 sm:w-32 items-center justify-center overflow-hidden rounded-full text-4xl font-bold text-white shadow-2xl border-2 border-white/20",
+              phase === "outgoing" || phase === "incoming" ? "animate-pulse" : "",
+            ].join(" ")}
+            style={{ backgroundColor: session.peer.avatarColor }}
+          >
+            {avatarSrc ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={avatarSrc}
+                alt={session.peer.displayName}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              session.peer.initials
+            )}
+          </div>
+        ) : null}
+
+        <h2 className="mt-5 text-2xl font-semibold tracking-tight text-white drop-shadow">
+          {session.peer.displayName}
+        </h2>
+        <p className="mt-1 text-sm text-white/75 tabular-nums">
+          {phase === "connected" ? formatDuration(duration) : statusLabel}
+        </p>
+        {error && <p className="mt-3 text-xs text-red-400">{error}</p>}
+      </div>
+
+      {/* Picture-in-Picture Local Video Preview */}
+      {session.mode === "video" && phase !== "incoming" && (
+        <div className="fixed right-4 top-20 z-20 h-36 w-24 sm:h-44 sm:w-32 overflow-hidden rounded-2xl border border-white/25 bg-black shadow-2xl">
+          <video
+            ref={localVideoRef}
+            autoPlay
+            muted
+            playsInline
+            className={[
+              "h-full w-full object-cover",
+              facing === "user" ? "scale-x-[-1]" : "",
+              camOff ? "opacity-0" : "opacity-100",
+            ].join(" ")}
+          />
+          {camOff && (
+            <div className="absolute inset-0 flex items-center justify-center bg-[#182229] text-white/60">
+              <VideoOff className="h-6 w-6" />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Bottom Controls */}
+      <div className="relative z-10 flex w-full items-center justify-center gap-5 pb-[max(2.5rem,env(safe-area-inset-bottom))] px-6">
+        {phase === "incoming" ? (
+          <>
+            <button
+              type="button"
+              onClick={() => void handleReject()}
+              title="Tolak panggilan"
+              className="flex h-16 w-16 items-center justify-center rounded-full bg-red-500 text-white shadow-xl transition hover:bg-red-600 active:scale-95 cursor-pointer"
+            >
+              <PhoneOff className="h-7 w-7" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleAccept()}
+              title="Terima panggilan"
+              className="flex h-16 w-16 items-center justify-center rounded-full bg-[#00a884] text-white shadow-xl transition hover:bg-[#06cf9c] active:scale-95 animate-bounce cursor-pointer"
+            >
+              {session.mode === "video" ? (
+                <Video className="h-7 w-7" />
+              ) : (
+                <Phone className="h-7 w-7" />
+              )}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={toggleMute}
+              title={muted ? "Nyalakan mic" : "Bisukan mic"}
+              className={[
+                "flex h-13 w-13 items-center justify-center rounded-full backdrop-blur-md transition cursor-pointer",
+                muted
+                  ? "bg-white text-[#111b21]"
+                  : "bg-white/15 text-white hover:bg-white/25",
+              ].join(" ")}
+            >
+              {muted ? (
+                <MicOff className="h-5 w-5" />
+              ) : (
+                <Mic className="h-5 w-5" />
+              )}
+            </button>
+
+            {session.mode === "video" && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleCamera}
+                  title={camOff ? "Nyalakan kamera" : "Matikan kamera"}
+                  className={[
+                    "flex h-13 w-13 items-center justify-center rounded-full backdrop-blur-md transition cursor-pointer",
+                    camOff
+                      ? "bg-white text-[#111b21]"
+                      : "bg-white/15 text-white hover:bg-white/25",
+                  ].join(" ")}
+                >
+                  {camOff ? (
+                    <VideoOff className="h-5 w-5" />
+                  ) : (
+                    <Video className="h-5 w-5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void flipCamera()}
+                  title="Balik kamera"
+                  className="flex h-13 w-13 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-md transition hover:bg-white/25 cursor-pointer"
+                >
+                  <RefreshCw className="h-5 w-5" />
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleHangup()}
+              title="Akhiri panggilan"
+              className="flex h-15 w-15 items-center justify-center rounded-full bg-red-500 text-white shadow-xl transition hover:bg-red-600 active:scale-95 cursor-pointer"
+            >
+              <PhoneOff className="h-6 w-6" />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

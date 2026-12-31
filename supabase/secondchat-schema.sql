@@ -81,6 +81,23 @@ create table if not exists public.sc_push_subscriptions (
 create index if not exists idx_sc_push_username
   on public.sc_push_subscriptions (username);
 
+create table if not exists public.sc_calls (
+  id text primary key,
+  caller text not null,
+  callee text not null,
+  mode text not null default 'audio',
+  status text not null default 'ringing',
+  offer jsonb,
+  answer jsonb,
+  caller_candidates jsonb not null default '[]'::jsonb,
+  callee_candidates jsonb not null default '[]'::jsonb,
+  created_at bigint not null,
+  updated_at bigint not null
+);
+
+create index if not exists idx_sc_calls_callee_status
+  on public.sc_calls (callee, status);
+
 -- Private Storage bucket for AES-256-GCM encrypted media (.enc)
 insert into storage.buckets (id, name, public)
 values ('secondchat-media', 'secondchat-media', false)
@@ -93,6 +110,7 @@ alter table public.sc_media enable row level security;
 alter table public.sc_messages enable row level security;
 alter table public.sc_statuses enable row level security;
 alter table public.sc_push_subscriptions enable row level security;
+alter table public.sc_calls enable row level security;
 
 -- Ensure service_role has full access to all tables
 grant all on table public.sc_users to service_role;
@@ -100,3 +118,4 @@ grant all on table public.sc_media to service_role;
 grant all on table public.sc_messages to service_role;
 grant all on table public.sc_statuses to service_role;
 grant all on table public.sc_push_subscriptions to service_role;
+grant all on table public.sc_calls to service_role;

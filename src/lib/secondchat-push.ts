@@ -164,6 +164,8 @@ export async function sendPushNotificationToUser(input: {
   recipientUsername: string;
   senderDisplayName: string;
   mediaType?: "image" | "video" | "audio" | "file";
+  customBody?: string;
+  tag?: string;
 }): Promise<void> {
   const vapid = getVapidConfig();
   if (!vapid) return;
@@ -174,7 +176,8 @@ export async function sendPushNotificationToUser(input: {
     if (subs.length === 0) return;
 
     const kindLabel =
-      input.mediaType === "image"
+      input.customBody ??
+      (input.mediaType === "image"
         ? "Mengirim foto"
         : input.mediaType === "video"
         ? "Mengirim video"
@@ -182,12 +185,12 @@ export async function sendPushNotificationToUser(input: {
         ? "Mengirim pesan suara"
         : input.mediaType === "file"
         ? "Mengirim file"
-        : "Pesan baru masuk";
+        : "Pesan baru masuk");
 
     const payload = JSON.stringify({
       title: input.senderDisplayName,
       body: `${kindLabel} · Ketuk untuk membuka`,
-      tag: `sc-${input.recipientUsername}`,
+      tag: input.tag ?? `sc-${input.recipientUsername}`,
       url: "/",
     });
 

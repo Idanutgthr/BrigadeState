@@ -131,6 +131,7 @@ export async function PATCH(request: NextRequest) {
     action?: "accept" | "reject" | "end" | "ice";
     answer?: RTCSessionDescriptionInit;
     candidate?: RTCIceCandidateInit;
+    candidates?: RTCIceCandidateInit[];
   };
   try {
     body = await request.json();
@@ -151,6 +152,7 @@ export async function PATCH(request: NextRequest) {
     action: body.action,
     answer: body.answer,
     candidate: body.candidate,
+    candidates: body.candidates,
   });
 
   if (!result.ok) {

@@ -25,12 +25,28 @@ interface SecondChatCallOverlayProps {
   onClose: () => void;
 }
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
+function buildRtcConfig(): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
-  ],
-};
+    { urls: "stun:stun2.l.google.com:19302" },
+    { urls: "stun:global.stun.twilio.com:3478" },
+  ];
+
+  // Optional TURN server (recommended for strict cellular/carrier-grade NAT networks)
+  const turnUrl = process.env.NEXT_PUBLIC_TURN_URL;
+  const turnUser = process.env.NEXT_PUBLIC_TURN_USERNAME;
+  const turnCred = process.env.NEXT_PUBLIC_TURN_CREDENTIAL;
+  if (turnUrl) {
+    iceServers.push({
+      urls: turnUrl.split(",").map((u) => u.trim()).filter(Boolean),
+      ...(turnUser ? { username: turnUser } : {}),
+      ...(turnCred ? { credential: turnCred } : {}),
+    });
+  }
+
+  return { iceServers, iceCandidatePoolSize: 4 };
+}
 
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -61,8 +77,11 @@ export function SecondChatCallOverlay({
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const callIdRef = useRef<string | undefined>(session.callId);
   const addedCandidatesRef = useRef<Set<string>>(new Set());
+  const pendingLocalIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const iceFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const durationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const closedRef = useRef(false);
@@ -76,6 +95,11 @@ export function SecondChatCallOverlay({
       clearInterval(durationTimerRef.current);
       durationTimerRef.current = null;
     }
+    if (iceFlushTimerRef.current) {
+      clearTimeout(iceFlushTimerRef.current);
+      iceFlushTimerRef.current = null;
+    }
+    pendingLocalIceRef.current = [];
     if (pcRef.current) {
       try {
         pcRef.current.onicecandidate = null;
@@ -92,6 +116,7 @@ export function SecondChatCallOverlay({
       }
       localStreamRef.current = null;
     }
+    remoteStreamRef.current = null;
   }, []);
 
   const finishAndClose = useCallback(
@@ -113,9 +138,11 @@ export function SecondChatCallOverlay({
     }, 1000);
   }, []);
 
-  const sendIceCandidate = useCallback(async (candidate: RTCIceCandidate) => {
+  // Batch ICE candidates to prevent concurrent PATCH requests from overwriting each other!
+  const flushLocalIceCandidates = useCallback(async () => {
     const id = callIdRef.current;
-    if (!id) return;
+    if (!id || pendingLocalIceRef.current.length === 0) return;
+    const batch = pendingLocalIceRef.current.splice(0);
     try {
       await fetch("/api/secondchat/calls", {
         method: "PATCH",
@@ -123,29 +150,58 @@ export function SecondChatCallOverlay({
         body: JSON.stringify({
           id,
           action: "ice",
-          candidate: candidate.toJSON(),
+          candidates: batch,
         }),
       });
     } catch {
-      // ignore transient ICE errors
+      // Put back on failure for next flush
+      pendingLocalIceRef.current.unshift(...batch);
     }
   }, []);
 
-  const attachRemoteStream = useCallback(
-    (stream: MediaStream) => {
-      if (session.mode === "video" && remoteVideoRef.current) {
-        remoteVideoRef.current.srcObject = stream;
-        void remoteVideoRef.current.play().catch(() => undefined);
+  const queueIceCandidate = useCallback(
+    (candidate: RTCIceCandidate) => {
+      pendingLocalIceRef.current.push(candidate.toJSON());
+      if (iceFlushTimerRef.current) return;
+      iceFlushTimerRef.current = setTimeout(() => {
+        iceFlushTimerRef.current = null;
+        void flushLocalIceCandidates();
+      }, 300);
+    },
+    [flushLocalIceCandidates]
+  );
+
+  const bindRemoteMedia = useCallback(() => {
+    const stream = remoteStreamRef.current;
+    if (!stream) return;
+    if (session.mode === "video" && remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = stream;
+      void remoteVideoRef.current.play().catch(() => undefined);
+    }
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = stream;
+      remoteAudioRef.current.muted = false;
+      void remoteAudioRef.current.play().catch(() => undefined);
+    }
+  }, [session.mode]);
+
+  const attachRemoteTrack = useCallback(
+    (track: MediaStreamTrack, streams: readonly MediaStream[]) => {
+      if (!remoteStreamRef.current) {
+        remoteStreamRef.current = streams[0] ? streams[0] : new MediaStream();
       }
-      if (remoteAudioRef.current) {
-        remoteAudioRef.current.srcObject = stream;
-        void remoteAudioRef.current.play().catch(() => undefined);
+      const existing = remoteStreamRef.current
+        .getTracks()
+        .some((t) => t.id === track.id);
+      if (!existing) {
+        remoteStreamRef.current.addTrack(track);
       }
+      bindRemoteMedia();
       setPhase("connected");
       setStatusLabel("Terhubung");
       startDurationTimer();
     },
-    [session.mode, startDurationTimer]
+    [bindRemoteMedia, startDurationTimer]
   );
 
   const acquireMediaStream = useCallback(
@@ -260,7 +316,7 @@ export function SecondChatCallOverlay({
         void localVideoRef.current.play().catch(() => undefined);
       }
 
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      const pc = new RTCPeerConnection(buildRtcConfig());
       pcRef.current = pc;
 
       for (const track of stream.getTracks()) {
@@ -268,28 +324,28 @@ export function SecondChatCallOverlay({
       }
 
       pc.ontrack = (ev) => {
-        const [remoteStream] = ev.streams;
-        if (remoteStream) {
-          attachRemoteStream(remoteStream);
-        }
+        attachRemoteTrack(ev.track, ev.streams);
       };
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
-          void sendIceCandidate(ev.candidate);
+          queueIceCandidate(ev.candidate);
         }
       };
 
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === "connected") {
+          bindRemoteMedia();
           setPhase("connected");
           setStatusLabel("Terhubung");
           startDurationTimer();
-        } else if (
-          pc.connectionState === "failed" ||
-          pc.connectionState === "disconnected"
-        ) {
-          finishAndClose("Koneksi panggilan terputus");
+        } else if (pc.connectionState === "failed") {
+          setError(
+            "Jaringan memblokir koneksi P2P langsung (NAT ketat). Coba pakai Wi-Fi atau tambahkan server TURN."
+          );
+          setTimeout(() => finishAndClose("Koneksi panggilan gagal"), 2200);
+        } else if (pc.connectionState === "disconnected") {
+          setStatusLabel("Menyambungkan ulang...");
         }
       };
 
@@ -297,9 +353,10 @@ export function SecondChatCallOverlay({
     },
     [
       acquireMediaStream,
-      attachRemoteStream,
+      attachRemoteTrack,
+      bindRemoteMedia,
       finishAndClose,
-      sendIceCandidate,
+      queueIceCandidate,
       startDurationTimer,
     ]
   );
@@ -403,6 +460,8 @@ export function SecondChatCallOverlay({
 
         callIdRef.current = data.call.id;
         setStatusLabel("Berdering...");
+        // Flush any ICE candidates collected before callId came back!
+        void flushLocalIceCandidates();
         startCallPolling(data.call.id);
       } catch (err) {
         setError(
@@ -457,6 +516,8 @@ export function SecondChatCallOverlay({
       if (data.ok && data.call?.callerCandidates) {
         await addRemoteCandidates(data.call.callerCandidates);
       }
+      void flushLocalIceCandidates();
+      bindRemoteMedia();
     } catch (err) {
       setError(
         err instanceof Error
@@ -561,6 +622,7 @@ export function SecondChatCallOverlay({
           ref={remoteVideoRef}
           autoPlay
           playsInline
+          muted
           className="absolute inset-0 h-full w-full object-cover bg-black"
         />
       )}

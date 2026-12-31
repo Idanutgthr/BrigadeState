@@ -163,6 +163,7 @@ export async function updateCallRecord(input: {
   action: "accept" | "reject" | "end" | "ice";
   answer?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
+  candidates?: RTCIceCandidateInit[];
 }): Promise<{ ok: true; call: CallRecord } | { ok: false; error: string }> {
   const existing = await getCallById(input.id);
   if (!existing) {
@@ -189,13 +190,35 @@ export async function updateCallRecord(input: {
   } else if (input.action === "end") {
     existing.status = "ended";
     patchDb.status = "ended";
-  } else if (input.action === "ice" && input.candidate) {
-    if (existing.caller === input.actor) {
-      existing.callerCandidates = [...existing.callerCandidates, input.candidate];
-      patchDb.caller_candidates = existing.callerCandidates;
-    } else {
-      existing.calleeCandidates = [...existing.calleeCandidates, input.candidate];
-      patchDb.callee_candidates = existing.calleeCandidates;
+  } else if (input.action === "ice") {
+    const incoming = [
+      ...(input.candidate ? [input.candidate] : []),
+      ...(Array.isArray(input.candidates) ? input.candidates : []),
+    ];
+    if (incoming.length > 0) {
+      const mergeUnique = (
+        prev: RTCIceCandidateInit[],
+        next: RTCIceCandidateInit[]
+      ) => {
+        const seen = new Set(prev.map((c) => JSON.stringify(c)));
+        const merged = [...prev];
+        for (const c of next) {
+          const k = JSON.stringify(c);
+          if (!seen.has(k)) {
+            seen.add(k);
+            merged.push(c);
+          }
+        }
+        return merged;
+      };
+
+      if (existing.caller === input.actor) {
+        existing.callerCandidates = mergeUnique(existing.callerCandidates, incoming);
+        patchDb.caller_candidates = existing.callerCandidates;
+      } else {
+        existing.calleeCandidates = mergeUnique(existing.calleeCandidates, incoming);
+        patchDb.callee_candidates = existing.calleeCandidates;
+      }
     }
   }
 

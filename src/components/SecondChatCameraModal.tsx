@@ -181,10 +181,6 @@ export function SecondChatCameraModal({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    if (facing === "user") {
-      ctx.translate(canvas.width, 0);
-      ctx.scale(-1, 1);
-    }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
     canvas.toBlob(
@@ -329,10 +325,7 @@ export function SecondChatCameraModal({
                 ref={videoRef}
                 playsInline
                 muted
-                className={[
-                  "h-full w-full object-cover",
-                  facing === "user" ? "scale-x-[-1]" : "",
-                ].join(" ")}
+                className="h-full w-full object-cover"
               />
               {starting && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/50 text-xs text-white/80">

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  FlipHorizontal2,
   Mic,
   MicOff,
   Phone,
@@ -72,6 +73,7 @@ export function SecondChatCallOverlay({
   const [muted, setMuted] = useState(false);
   const [camOff, setCamOff] = useState(session.mode === "audio");
   const [facing, setFacing] = useState<"user" | "environment">("user");
+  const [flipRemote, setFlipRemote] = useState(true);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
@@ -656,7 +658,10 @@ export function SecondChatCallOverlay({
           autoPlay
           playsInline
           muted
-          className="absolute inset-0 h-full w-full object-cover bg-black"
+          className={[
+            "absolute inset-0 h-full w-full object-cover bg-black",
+            flipRemote ? "scale-x-[-1]" : "",
+          ].join(" ")}
         />
       )}
 
@@ -802,10 +807,23 @@ export function SecondChatCallOverlay({
                 <button
                   type="button"
                   onClick={() => void flipCamera()}
-                  title="Balik kamera"
+                  title="Balik kamera depan/belakang"
                   className="flex h-13 w-13 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-md transition hover:bg-white/25 cursor-pointer"
                 >
                   <RefreshCw className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFlipRemote((v) => !v)}
+                  title="Flip horizontal video (sumbu Y)"
+                  className={[
+                    "flex h-13 w-13 items-center justify-center rounded-full backdrop-blur-md transition cursor-pointer",
+                    flipRemote
+                      ? "bg-white text-[#111b21]"
+                      : "bg-white/15 text-white hover:bg-white/25",
+                  ].join(" ")}
+                >
+                  <FlipHorizontal2 className="h-5 w-5" />
                 </button>
               </>
             )}

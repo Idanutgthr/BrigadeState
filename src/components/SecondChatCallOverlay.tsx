@@ -148,17 +148,114 @@ export function SecondChatCallOverlay({
     [session.mode, startDurationTimer]
   );
 
+  const acquireMediaStream = useCallback(
+    async (wantVideo: boolean): Promise<{ stream: MediaStream; audioOnlyFallback: boolean }> => {
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia
+      ) {
+        throw new Error(
+          "Browser ini tidak mendukung panggilan kamera/mikrofon. Pastikan dibuka lewat HTTPS di Chrome atau Safari."
+        );
+      }
+
+      const attempts: Array<{ constraints: MediaStreamConstraints; fallback: boolean }> =
+        wantVideo
+          ? [
+              {
+                constraints: {
+                  audio: { echoCancellation: true, noiseSuppression: true },
+                  video: { facingMode: { ideal: facing } },
+                },
+                fallback: false,
+              },
+              {
+                constraints: { audio: true, video: true },
+                fallback: false,
+              },
+              {
+                constraints: { audio: true, video: false },
+                fallback: true,
+              },
+            ]
+          : [
+              {
+                constraints: {
+                  audio: { echoCancellation: true, noiseSuppression: true },
+                  video: false,
+                },
+                fallback: false,
+              },
+              {
+                constraints: { audio: true, video: false },
+                fallback: false,
+              },
+            ];
+
+      let lastError: unknown = null;
+      for (const attempt of attempts) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia(attempt.constraints);
+          return { stream, audioOnlyFallback: attempt.fallback };
+        } catch (err) {
+          lastError = err;
+          // If user explicitly denied permission, don't keep re-prompting with audio+video
+          const errName =
+            err && typeof err === "object" && "name" in err
+              ? String((err as { name: unknown }).name)
+              : "";
+          if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+            if (!attempt.fallback) {
+              continue;
+            }
+            break;
+          }
+        }
+      }
+
+      const name =
+        lastError && typeof lastError === "object" && "name" in lastError
+          ? String((lastError as { name: unknown }).name)
+          : "";
+
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        throw new Error(
+          "Izin mikrofon/kamera ditolak. Ketuk ikon gembok di address bar browser → Izinkan Kamera & Mikrofon."
+        );
+      }
+      if (name === "NotReadableError" || name === "TrackStartError") {
+        throw new Error(
+          "Kamera/mikrofon sedang dipakai aplikasi lain. Tutup aplikasi tersebut lalu coba lagi."
+        );
+      }
+      if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        throw new Error("Kamera atau mikrofon tidak ditemukan di perangkat ini.");
+      }
+
+      throw new Error(
+        "Tidak dapat mengakses kamera/mikrofon. Periksa izin browser di perangkat Anda."
+      );
+    },
+    [facing]
+  );
+
   const createPeerConnection = useCallback(
     async (wantVideo: boolean) => {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: wantVideo
-          ? { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } }
-          : false,
-      });
+      // Release any previous local tracks first (prevents NotReadableError on Android)
+      if (localStreamRef.current) {
+        for (const t of localStreamRef.current.getTracks()) t.stop();
+        localStreamRef.current = null;
+      }
+
+      const { stream, audioOnlyFallback } = await acquireMediaStream(wantVideo);
+      if (audioOnlyFallback) {
+        setCamOff(true);
+        setError("Kamera tidak tersedia — lanjut dengan suara saja.");
+      }
 
       localStreamRef.current = stream;
-      if (wantVideo && localVideoRef.current) {
+      if (wantVideo && !audioOnlyFallback && localVideoRef.current) {
         localVideoRef.current.srcObject = stream;
         void localVideoRef.current.play().catch(() => undefined);
       }
@@ -198,7 +295,13 @@ export function SecondChatCallOverlay({
 
       return pc;
     },
-    [attachRemoteStream, facing, finishAndClose, sendIceCandidate, startDurationTimer]
+    [
+      acquireMediaStream,
+      attachRemoteStream,
+      finishAndClose,
+      sendIceCandidate,
+      startDurationTimer,
+    ]
   );
 
   const addRemoteCandidates = useCallback(
@@ -301,9 +404,13 @@ export function SecondChatCallOverlay({
         callIdRef.current = data.call.id;
         setStatusLabel("Berdering...");
         startCallPolling(data.call.id);
-      } catch {
-        setError("Izin mikrofon/kamera ditolak atau perangkat tidak tersedia.");
-        setTimeout(() => onClose(), 2000);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Izin mikrofon/kamera ditolak atau perangkat tidak tersedia."
+        );
+        setTimeout(() => onClose(), 3200);
       }
     };
 
@@ -350,8 +457,14 @@ export function SecondChatCallOverlay({
       if (data.ok && data.call?.callerCandidates) {
         await addRemoteCandidates(data.call.callerCandidates);
       }
-    } catch {
-      setError("Gagal mengakses mikrofon/kamera.");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Gagal mengakses mikrofon/kamera."
+      );
+      setPhase("incoming");
+      setStatusLabel("Panggilan masuk");
     }
   };
 

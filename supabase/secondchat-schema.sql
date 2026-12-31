@@ -69,6 +69,18 @@ create table if not exists public.sc_statuses (
 create index if not exists idx_sc_statuses_expires
   on public.sc_statuses (expires_at);
 
+create table if not exists public.sc_push_subscriptions (
+  id text primary key,
+  username text not null,
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  created_at bigint not null
+);
+
+create index if not exists idx_sc_push_username
+  on public.sc_push_subscriptions (username);
+
 -- Private Storage bucket for AES-256-GCM encrypted media (.enc)
 insert into storage.buckets (id, name, public)
 values ('secondchat-media', 'secondchat-media', false)
@@ -80,9 +92,11 @@ alter table public.sc_users enable row level security;
 alter table public.sc_media enable row level security;
 alter table public.sc_messages enable row level security;
 alter table public.sc_statuses enable row level security;
+alter table public.sc_push_subscriptions enable row level security;
 
 -- Ensure service_role has full access to all tables
 grant all on table public.sc_users to service_role;
 grant all on table public.sc_media to service_role;
 grant all on table public.sc_messages to service_role;
 grant all on table public.sc_statuses to service_role;
+grant all on table public.sc_push_subscriptions to service_role;

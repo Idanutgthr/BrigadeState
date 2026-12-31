@@ -3,6 +3,8 @@
 import {
   ArrowLeft,
   Ban,
+  Bell,
+  BellRing,
   Camera,
   Check,
   CheckCheck,
@@ -326,6 +328,10 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
   // Profile modal, sidebar tab (Chat / Status), and Voice Note recorder
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<"chats" | "status">("chats");
+  const [notifEnabled, setNotifEnabled] = useState(false);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifNotice, setNotifNotice] = useState<string | null>(null);
+  const prevUnreadTotalRef = useRef(0);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
@@ -620,6 +626,139 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
     setNewUsername("");
     setNewBio("");
     setNewUserPin("");
+  };
+
+  // Check existing Push / Notification subscription status on mount
+  useEffect(() => {
+    if (!currentUser || typeof window === "undefined") return;
+    if (!("Notification" in window)) return;
+    if (Notification.permission !== "granted") {
+      setNotifEnabled(false);
+      return;
+    }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.ready
+        .then((reg) => reg.pushManager.getSubscription())
+        .then((sub) => setNotifEnabled(Boolean(sub)))
+        .catch(() => setNotifEnabled(false));
+    } else {
+      setNotifEnabled(true);
+    }
+  }, [currentUser]);
+
+  // Subtle background-tab notification fallback when new unread messages arrive
+  useEffect(() => {
+    const totalUnread = threads.reduce((sum, t) => sum + t.unreadCount, 0);
+    if (
+      currentUser &&
+      totalUnread > prevUnreadTotalRef.current &&
+      typeof window !== "undefined" &&
+      document.hidden &&
+      "Notification" in window &&
+      Notification.permission === "granted"
+    ) {
+      const latest = threads[0];
+      try {
+        new Notification(latest?.peer.displayName ?? "SecondChat", {
+          body: "Pesan baru masuk · Ketuk untuk membuka",
+          icon: "/icons/icon-192.png",
+        });
+      } catch {
+        // ignore if mobile requires ServiceWorker notification
+      }
+    }
+    prevUnreadTotalRef.current = totalUnread;
+  }, [currentUser, threads]);
+
+  const urlBase64ToUint8Array = (base64String: string) => {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding)
+      .replace(/-/g, "+")
+      .replace(/_/g, "/");
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  };
+
+  const handleToggleNotifications = async () => {
+    if (notifBusy || typeof window === "undefined") return;
+    if (!("Notification" in window) || !("serviceWorker" in navigator)) {
+      setNotifNotice("Browser ini belum mendukung notifikasi push.");
+      setTimeout(() => setNotifNotice(null), 3500);
+      return;
+    }
+
+    setNotifBusy(true);
+    setNotifNotice(null);
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+
+      if (existing && notifEnabled) {
+        await fetch("/api/secondchat/push", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint: existing.endpoint }),
+        });
+        await existing.unsubscribe();
+        setNotifEnabled(false);
+        setNotifNotice("Notifikasi latar belakang dimatikan.");
+        setTimeout(() => setNotifNotice(null), 3000);
+        return;
+      }
+
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        setNotifNotice(
+          "Izin notifikasi ditolak. Aktifkan di pengaturan browser/HP Anda."
+        );
+        setTimeout(() => setNotifNotice(null), 4000);
+        return;
+      }
+
+      const keyRes = await fetch("/api/secondchat/push", { cache: "no-store" });
+      const keyData = await keyRes.json();
+      if (!keyData.ok || !keyData.enabled || !keyData.publicKey) {
+        setNotifEnabled(true);
+        setNotifNotice(
+          "Notifikasi aktif (tambahkan VAPID key di Vercel untuk notif saat app ditutup penuh)."
+        );
+        setTimeout(() => setNotifNotice(null), 5000);
+        return;
+      }
+
+      const sub =
+        existing ??
+        (await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+        }));
+
+      const saveRes = await fetch("/api/secondchat/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subscription: sub.toJSON() }),
+      });
+
+      if (!saveRes.ok) {
+        const err = await saveRes.json().catch(() => ({}));
+        setNotifNotice(err.error ?? "Gagal mendaftarkan notifikasi.");
+        setTimeout(() => setNotifNotice(null), 4000);
+        return;
+      }
+
+      setNotifEnabled(true);
+      setNotifNotice("Notifikasi aktif! Anda akan menerima notif walau di luar app.");
+      setTimeout(() => setNotifNotice(null), 3500);
+    } catch {
+      setNotifNotice("Gagal mengaktifkan notifikasi di perangkat ini.");
+      setTimeout(() => setNotifNotice(null), 4000);
+    } finally {
+      setNotifBusy(false);
+    }
   };
 
   const handleLogoutSecondChat = async () => {
@@ -1503,6 +1642,28 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
           <div className="flex items-center gap-1">
             <button
               type="button"
+              disabled={notifBusy}
+              onClick={() => void handleToggleNotifications()}
+              title={
+                notifEnabled
+                  ? "Notifikasi aktif (ketuk untuk matikan)"
+                  : "Aktifkan notifikasi saat di luar aplikasi"
+              }
+              className={[
+                "flex h-9 w-9 items-center justify-center rounded-full transition cursor-pointer disabled:opacity-40",
+                notifEnabled
+                  ? "text-[#00a884] bg-[#00a884]/15 hover:bg-[#00a884]/25"
+                  : "text-[#aebac1] hover:bg-white/10 hover:text-white",
+              ].join(" ")}
+            >
+              {notifEnabled ? (
+                <BellRing className="h-[18px] w-[18px]" />
+              ) : (
+                <Bell className="h-[18px] w-[18px]" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setShowNewChatPicker((v) => !v)}
               title="Mulai Chat Baru"
               className={[
@@ -1524,6 +1685,13 @@ export function SecondChatApp({ embedded = true }: SecondChatAppProps) {
             </button>
           </div>
         </header>
+
+        {/* Notification Toast */}
+        {notifNotice && (
+          <div className="shrink-0 bg-[#0a332c] border-b border-[#00a884]/30 px-3.5 py-2 text-[11px] text-[#00a884]">
+            {notifNotice}
+          </div>
+        )}
 
         {/* Tab Switcher: Chat | Status */}
         <div className="flex shrink-0 border-b border-[#202c33] bg-[#111b21] px-3 pt-2 gap-1.5">

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireBrigadeAuth } from "@/lib/openwa";
+import { sendPushNotificationToUser } from "@/lib/secondchat-push";
 import {
   addEncryptedMessage,
   deleteMessage,
@@ -131,6 +132,13 @@ export async function POST(request: NextRequest) {
       { status: 400 }
     );
   }
+
+  // Non-blocking background push notification (discreet: does not leak message text)
+  void sendPushNotificationToUser({
+    recipientUsername: toUsername,
+    senderDisplayName: me.displayName,
+    mediaType: result.message.mediaType,
+  });
 
   return NextResponse.json(
     { ok: true, message: result.message },

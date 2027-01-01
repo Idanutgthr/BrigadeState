@@ -771,38 +771,38 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                 animate="visible"
                 className="relative flex w-full items-center justify-center pt-2"
               >
+                {/* Left: Minimalist Face ID Enroll Button */}
+                <button
+                  type="button"
+                  onClick={() => setFaceModalMode("enroll")}
+                  title="Daftar / Kelola Face ID"
+                  aria-label="Daftar atau kelola Face ID"
+                  className="group absolute left-0 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-2 text-[11px] font-sans font-medium tracking-[0.1em] text-white/70 uppercase backdrop-blur-md transition-all duration-300 hover:border-white/35 hover:bg-white/15 hover:text-white cursor-pointer"
+                >
+                  <ScanFace className="h-3.5 w-3.5 transition-transform duration-300 group-hover:scale-105" />
+                  <span className="hidden sm:inline">FACE ID</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => void handleInstallShortcut()}
                   title="Ketuk untuk menambahkan pintasan ke beranda Android"
-                  className="font-sans text-lg sm:text-xl md:text-[1.65rem] font-bold tracking-[0.14em] text-white uppercase pl-[0.14em] transition-opacity duration-200 hover:opacity-80 active:scale-[0.98] cursor-pointer focus:outline-none"
+                  className="font-sans text-base sm:text-xl md:text-[1.65rem] font-bold tracking-[0.14em] text-white uppercase pl-[0.14em] transition-opacity duration-200 hover:opacity-80 active:scale-[0.98] cursor-pointer focus:outline-none"
                 >
                   BRIGADE STATE
                 </button>
 
-                {/* Minimalist Face ID Enroll & Security Lock Buttons */}
-                <div className="absolute right-0 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setFaceModalMode("enroll")}
-                    title="Daftar / Kelola Face ID"
-                    aria-label="Daftar atau kelola Face ID"
-                    className="group inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-2 text-[11px] font-sans font-medium tracking-[0.1em] text-white/70 uppercase backdrop-blur-md transition-all duration-300 hover:border-white/35 hover:bg-white/15 hover:text-white cursor-pointer"
-                  >
-                    <ScanFace className="h-3.5 w-3.5 transition-transform duration-300 group-hover:scale-105" />
-                    <span className="hidden sm:inline">FACE ID</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleLogout()}
-                    title="Kunci & Keluar"
-                    aria-label="Kunci sesi dan keluar"
-                    className="group inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-[11px] font-sans font-medium tracking-[0.12em] text-white/70 uppercase backdrop-blur-md transition-all duration-300 hover:border-white/35 hover:bg-white/15 hover:text-white cursor-pointer"
-                  >
-                    <Lock className="h-3.5 w-3.5 transition-transform duration-300 group-hover:scale-105" />
-                    <span className="hidden sm:inline">LOCK</span>
-                  </button>
-                </div>
+                {/* Right: Minimalist Security Lock / Sign Out Button */}
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  title="Kunci & Keluar"
+                  aria-label="Kunci sesi dan keluar"
+                  className="group absolute right-0 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-2 sm:px-3.5 text-[11px] font-sans font-medium tracking-[0.12em] text-white/70 uppercase backdrop-blur-md transition-all duration-300 hover:border-white/35 hover:bg-white/15 hover:text-white cursor-pointer"
+                >
+                  <Lock className="h-3.5 w-3.5 transition-transform duration-300 group-hover:scale-105" />
+                  <span className="hidden sm:inline">LOCK</span>
+                </button>
               </motion.header>
             )}
 

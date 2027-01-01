@@ -3,12 +3,13 @@
 import { motion, AnimatePresence } from "framer-motion";
 import {
   CheckCircle2,
+  KeyRound,
   Loader2,
   ScanFace,
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 type FaceApiModule = typeof import("@vladmandic/face-api");
 
@@ -55,17 +56,42 @@ export function FaceScanModal({
   onSuccess,
 }: FaceScanModalProps) {
   const [status, setStatus] = useState<
-    "loading" | "ready" | "scanning" | "success" | "error" | "not_enrolled"
-  >("loading");
-  const [message, setMessage] = useState("Menyiapkan model ringan...");
+    "pin_gate" | "loading" | "ready" | "scanning" | "success" | "error" | "not_enrolled"
+  >(mode === "enroll" ? "pin_gate" : "loading");
+  const [message, setMessage] = useState(
+    mode === "enroll"
+      ? "Masukkan PIN 6 digit Brigade State untuk mendaftarkan atau mengelola Face ID."
+      : "Menyiapkan model ringan..."
+  );
   const [enrolledCount, setEnrolledCount] = useState(0);
   const [busy, setBusy] = useState(false);
+
+  // PIN confirmation state for enroll/delete
+  const [pinInput, setPinInput] = useState("");
+  const [confirmedPin, setConfirmedPin] = useState<string | null>(null);
+  const [pinError, setPinError] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const autoScanTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const scanningLockRef = useRef(false);
-  const mountedRef = useRef(true);
+  const activeSessionRef = useRef(false);
+
+  // Keep latest callbacks in refs so parent re-renders (e.g. 1s clock tick)
+  // NEVER restart the camera!
+  const onSuccessRef = useRef(onSuccess);
+  const onCloseRef = useRef(onClose);
+  const confirmedPinRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    onSuccessRef.current = onSuccess;
+  }, [onSuccess]);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    confirmedPinRef.current = confirmedPin;
+  }, [confirmedPin]);
 
   const stopEverything = useCallback(() => {
     if (autoScanTimerRef.current) {
@@ -89,7 +115,6 @@ export function FaceScanModal({
     const faceapi = cachedFaceApi;
     if (!video || !faceapi || video.readyState < 2) return null;
 
-    // Lightweight TinyFaceDetector optimized for Android performance
     const detection = await faceapi
       .detectSingleFace(
         video,
@@ -106,11 +131,11 @@ export function FaceScanModal({
   }, []);
 
   const runVerifyAttempt = useCallback(async () => {
-    if (scanningLockRef.current || !mountedRef.current) return;
+    if (scanningLockRef.current || !activeSessionRef.current) return;
     scanningLockRef.current = true;
     try {
       const descriptor = await extractDescriptor();
-      if (!descriptor) {
+      if (!descriptor || !activeSessionRef.current) {
         scanningLockRef.current = false;
         return;
       }
@@ -131,15 +156,15 @@ export function FaceScanModal({
       });
       const data = await res.json().catch(() => ({}));
 
-      if (!mountedRef.current) return;
+      if (!activeSessionRef.current) return;
 
       if (res.ok && data.ok) {
         setStatus("success");
         setMessage("Wajah dikenali! Membuka...");
         stopEverything();
         setTimeout(() => {
-          onSuccess();
-          onClose();
+          onSuccessRef.current();
+          onCloseRef.current();
         }, 650);
         return;
       }
@@ -160,13 +185,164 @@ export function FaceScanModal({
       scanningLockRef.current = false;
     } catch {
       scanningLockRef.current = false;
+      if (!activeSessionRef.current) return;
       setStatus("error");
       setMessage("Gagal memverifikasi wajah. Coba lagi.");
     }
-  }, [extractDescriptor, onClose, onSuccess, stopEverything]);
+  }, [extractDescriptor, stopEverything]);
+
+  const startCameraAndModels = useCallback(
+    async (targetMode: "verify" | "enroll") => {
+      stopEverything();
+      setStatus("loading");
+      setMessage("Menyiapkan kamera & model ringan...");
+
+      try {
+        const statusRes = await fetch("/api/auth/face/status", {
+          cache: "no-store",
+        });
+        const statusData = await statusRes.json().catch(() => ({}));
+        const isEnrolled = Boolean(statusData.enrolled);
+        setEnrolledCount(Number(statusData.count ?? 0));
+
+        if (!activeSessionRef.current) return;
+
+        if (targetMode === "verify" && !isEnrolled) {
+          setStatus("not_enrolled");
+          setMessage(
+            "Belum ada wajah terdaftar. Login dengan PIN 6 digit lalu ketuk tombol Face ID di beranda untuk mendaftarkan wajah."
+          );
+          return;
+        }
+
+        if (
+          typeof navigator === "undefined" ||
+          !navigator.mediaDevices ||
+          !navigator.mediaDevices.getUserMedia
+        ) {
+          setStatus("error");
+          setMessage(
+            "Browser tidak mendukung kamera. Gunakan HTTPS di Chrome/Safari."
+          );
+          return;
+        }
+
+        const [stream] = await Promise.all([
+          navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: "user" },
+              width: { ideal: 320 },
+              height: { ideal: 320 },
+            },
+            audio: false,
+          }),
+          loadLightweightFaceModels(),
+        ]);
+
+        if (!activeSessionRef.current) {
+          for (const t of stream.getTracks()) t.stop();
+          return;
+        }
+
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => undefined);
+        }
+
+        setStatus("ready");
+        setMessage(
+          targetMode === "verify"
+            ? "Arahkan wajah ke dalam lingkaran..."
+            : "Arahkan wajah lurus ke kamera, lalu ketuk Daftarkan Wajah."
+        );
+
+        if (targetMode === "verify") {
+          autoScanTimerRef.current = setInterval(() => {
+            void runVerifyAttempt();
+          }, 700);
+        }
+      } catch {
+        if (!activeSessionRef.current) return;
+        setStatus("error");
+        setMessage(
+          "Izin kamera ditolak atau gagal memuat model wajah. Pastikan akses kamera diizinkan."
+        );
+      }
+    },
+    [runVerifyAttempt, stopEverything]
+  );
+
+  // Only start/stop when `open` or `mode` actually changes (immune to parent 1s clock ticks!)
+  useEffect(() => {
+    if (!open) {
+      activeSessionRef.current = false;
+      stopEverything();
+      setPinInput("");
+      setConfirmedPin(null);
+      setPinError(null);
+      return;
+    }
+
+    activeSessionRef.current = true;
+    setPinInput("");
+    setConfirmedPin(null);
+    setPinError(null);
+    setBusy(false);
+
+    if (mode === "enroll") {
+      setStatus("pin_gate");
+      setMessage(
+        "Masukkan PIN 6 digit Brigade State untuk mendaftarkan atau mengelola Face ID."
+      );
+    } else {
+      void startCameraAndModels("verify");
+    }
+
+    return () => {
+      activeSessionRef.current = false;
+      stopEverything();
+    };
+  }, [open, mode, startCameraAndModels, stopEverything]);
+
+  const handleConfirmPinSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = pinInput.trim();
+    if (!/^\d{6}$/.test(cleaned)) {
+      setPinError("PIN wajib 6 digit angka.");
+      return;
+    }
+    setBusy(true);
+    setPinError(null);
+    try {
+      const res = await fetch("/api/auth/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ passcode: cleaned }),
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setPinError(
+          res.status === 429
+            ? `Terlalu banyak percobaan. Tunggu ${data.retryAfter ?? 60} detik.`
+            : "PIN Brigade State salah."
+        );
+        setPinInput("");
+        return;
+      }
+      setConfirmedPin(cleaned);
+      setPinInput("");
+      void startCameraAndModels("enroll");
+    } catch {
+      setPinError("Koneksi terputus. Coba lagi.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleEnrollCapture = async () => {
-    if (busy) return;
+    if (busy || !confirmedPinRef.current) return;
     setBusy(true);
     setStatus("scanning");
     setMessage("Merekam pola wajah (tanpa menyimpan foto)...");
@@ -174,14 +350,19 @@ export function FaceScanModal({
       const descriptor = await extractDescriptor();
       if (!descriptor) {
         setStatus("ready");
-        setMessage("Wajah belum terdeteksi. Hadap lurus ke kamera & pastikan cukup cahaya.");
+        setMessage(
+          "Wajah belum terdeteksi. Hadap lurus ke kamera & pastikan cukup cahaya."
+        );
         return;
       }
 
       const res = await fetch("/api/auth/face/enroll", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ descriptor }),
+        body: JSON.stringify({
+          descriptor,
+          pin: confirmedPinRef.current,
+        }),
         cache: "no-store",
       });
       const data = await res.json().catch(() => ({}));
@@ -197,12 +378,13 @@ export function FaceScanModal({
       setMessage(
         `Wajah berhasil didaftarkan (${data.count ?? 1}/3 sampel terenkripsi)!`
       );
+      stopEverything();
       setTimeout(() => {
-        if (mountedRef.current) {
-          onSuccess();
-          onClose();
+        if (activeSessionRef.current) {
+          onSuccessRef.current();
+          onCloseRef.current();
         }
-      }, 950);
+      }, 900);
     } catch {
       setStatus("error");
       setMessage("Terjadi kesalahan saat menyimpan data wajah.");
@@ -212,9 +394,20 @@ export function FaceScanModal({
   };
 
   const handleClearFaces = async () => {
+    if (busy || !confirmedPinRef.current) return;
     setBusy(true);
     try {
-      await fetch("/api/auth/face/enroll", { method: "DELETE" });
+      const res = await fetch("/api/auth/face/enroll", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: confirmedPinRef.current }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setStatus("error");
+        setMessage(data.error ?? "Gagal menghapus data wajah.");
+        return;
+      }
       setEnrolledCount(0);
       setStatus("ready");
       setMessage("Data wajah lama dihapus. Arahkan wajah lalu tekan Daftarkan.");
@@ -223,98 +416,10 @@ export function FaceScanModal({
     }
   };
 
-  const startScanner = useCallback(async () => {
-    stopEverything();
-    setStatus("loading");
-    setMessage("Menyiapkan kamera & model ringan...");
-
-    try {
-      // Fetch enrollment status first
-      const statusRes = await fetch("/api/auth/face/status", {
-        cache: "no-store",
-      });
-      const statusData = await statusRes.json().catch(() => ({}));
-      const isEnrolled = Boolean(statusData.enrolled);
-      setEnrolledCount(Number(statusData.count ?? 0));
-
-      if (mode === "verify" && !isEnrolled) {
-        setStatus("not_enrolled");
-        setMessage(
-          "Belum ada wajah terdaftar. Login dengan PIN 6 digit lalu ketuk tombol Face ID di beranda untuk mendaftarkan wajah."
-        );
-        return;
-      }
-
-      if (
-        typeof navigator === "undefined" ||
-        !navigator.mediaDevices ||
-        !navigator.mediaDevices.getUserMedia
-      ) {
-        setStatus("error");
-        setMessage("Browser tidak mendukung kamera. Gunakan HTTPS di Chrome/Safari.");
-        return;
-      }
-
-      const [stream] = await Promise.all([
-        navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: "user" },
-            width: { ideal: 320 },
-            height: { ideal: 320 },
-          },
-          audio: false,
-        }),
-        loadLightweightFaceModels(),
-      ]);
-
-      if (!mountedRef.current) {
-        for (const t of stream.getTracks()) t.stop();
-        return;
-      }
-
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => undefined);
-      }
-
-      setStatus("ready");
-      setMessage(
-        mode === "verify"
-          ? "Arahkan wajah ke dalam lingkaran..."
-          : "Arahkan wajah lurus ke kamera, lalu ketuk Daftarkan Wajah."
-      );
-
-      if (mode === "verify") {
-        autoScanTimerRef.current = setInterval(() => {
-          void runVerifyAttempt();
-        }, 700);
-      }
-    } catch {
-      if (!mountedRef.current) return;
-      setStatus("error");
-      setMessage(
-        "Izin kamera ditolak atau gagal memuat model wajah. Pastikan akses kamera diizinkan."
-      );
-    }
-  }, [mode, runVerifyAttempt, stopEverything]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    if (open) {
-      void startScanner();
-    } else {
-      stopEverything();
-    }
-    return () => {
-      mountedRef.current = false;
-      stopEverything();
-    };
-  }, [open, startScanner, stopEverything]);
-
   const handleClose = () => {
+    activeSessionRef.current = false;
     stopEverything();
-    onClose();
+    onCloseRef.current();
   };
 
   return (
@@ -350,121 +455,162 @@ export function FaceScanModal({
                 {mode === "verify" ? "FACE LOGIN" : "DAFTAR FACE ID"}
               </span>
 
-              {/* Circular Scanner Viewport */}
-              <div
-                className={[
-                  "relative mt-5 flex h-52 w-52 items-center justify-center overflow-hidden rounded-full border-2 bg-black transition-colors duration-300",
-                  status === "success"
-                    ? "border-emerald-400 shadow-[0_0_32px_rgba(52,211,153,0.4)]"
-                    : status === "error"
-                    ? "border-red-400/80 shadow-[0_0_24px_rgba(248,113,113,0.28)]"
-                    : status === "scanning" || status === "ready"
-                    ? "border-white/55 shadow-[0_0_28px_rgba(255,255,255,0.12)]"
-                    : "border-white/20",
-                ].join(" ")}
-              >
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className={[
-                    "h-full w-full object-cover scale-x-[-1]",
-                    status === "not_enrolled" ? "hidden" : "",
-                  ].join(" ")}
-                />
-
-                {status === "loading" && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/65">
-                    <Loader2 className="h-7 w-7 animate-spin text-white/80" />
+              {status === "pin_gate" ? (
+                <form
+                  onSubmit={handleConfirmPinSubmit}
+                  className="mt-6 flex w-full flex-col items-center gap-4"
+                >
+                  <div className="flex h-16 w-16 items-center justify-center rounded-full border border-white/20 bg-white/5 text-white/85">
+                    <KeyRound className="h-7 w-7" />
                   </div>
-                )}
-
-                {status === "success" && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-emerald-500/25 backdrop-blur-[2px]">
-                    <CheckCircle2 className="h-14 w-14 text-emerald-400" />
-                  </div>
-                )}
-
-                {status === "not_enrolled" && (
-                  <ScanFace className="h-14 w-14 text-white/30" />
-                )}
-
-                {/* Minimal scanning line animation */}
-                {status === "ready" && mode === "verify" && (
-                  <motion.div
-                    initial={{ y: -90 }}
-                    animate={{ y: 90 }}
-                    transition={{
-                      repeat: Infinity,
-                      repeatType: "reverse",
-                      duration: 1.8,
-                      ease: "easeInOut",
+                  <p className="text-xs leading-relaxed text-white/70">
+                    {message}
+                  </p>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    autoFocus
+                    placeholder="••••••"
+                    value={pinInput}
+                    onChange={(e) => {
+                      setPinInput(e.target.value.replace(/\D/g, "").slice(0, 6));
+                      if (pinError) setPinError(null);
                     }}
-                    className="pointer-events-none absolute inset-x-4 h-[2px] bg-gradient-to-r from-transparent via-white/75 to-transparent"
+                    className="w-full rounded-2xl border border-white/20 bg-white/10 px-4 py-3 text-center font-sans text-lg tracking-[0.45em] text-white placeholder-white/30 outline-none focus:border-white/55"
                   />
-                )}
-              </div>
-
-              <p
-                className={[
-                  "mt-5 min-h-[38px] text-xs leading-relaxed font-sans",
-                  status === "success"
-                    ? "text-emerald-300"
-                    : status === "error"
-                    ? "text-red-300"
-                    : "text-white/70",
-                ].join(" ")}
-              >
-                {message}
-              </p>
-
-              <div className="mt-4 flex w-full flex-col gap-2">
-                {mode === "enroll" &&
-                  (status === "ready" || status === "error") && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleEnrollCapture()}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-white py-2.5 text-xs font-semibold tracking-wide text-black transition hover:bg-white/90 disabled:opacity-50 cursor-pointer"
-                    >
-                      {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      <span>Daftarkan Wajah ({enrolledCount}/3)</span>
-                    </button>
+                  {pinError && (
+                    <p className="text-xs text-red-400">{pinError}</p>
                   )}
-
-                {mode === "enroll" && enrolledCount > 0 && (
                   <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleClearFaces()}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-red-400/30 bg-red-500/10 py-2 text-[11px] font-medium text-red-300 transition hover:bg-red-500/20 disabled:opacity-40 cursor-pointer"
+                    type="submit"
+                    disabled={busy || pinInput.length !== 6}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-white py-2.5 text-xs font-semibold tracking-wide text-black transition hover:bg-white/90 disabled:opacity-40 cursor-pointer"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Hapus Data Wajah</span>
+                    {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>Verifikasi PIN & Buka Kamera</span>
                   </button>
-                )}
+                </form>
+              ) : (
+                <>
+                  {/* Circular Scanner Viewport */}
+                  <div
+                    className={[
+                      "relative mt-5 flex h-52 w-52 items-center justify-center overflow-hidden rounded-full border-2 bg-black transition-colors duration-300",
+                      status === "success"
+                        ? "border-emerald-400 shadow-[0_0_32px_rgba(52,211,153,0.4)]"
+                        : status === "error"
+                        ? "border-red-400/80 shadow-[0_0_24px_rgba(248,113,113,0.28)]"
+                        : status === "scanning" || status === "ready"
+                        ? "border-white/55 shadow-[0_0_28px_rgba(255,255,255,0.12)]"
+                        : "border-white/20",
+                    ].join(" ")}
+                  >
+                    <video
+                      ref={videoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className={[
+                        "h-full w-full object-cover scale-x-[-1]",
+                        status === "not_enrolled" ? "hidden" : "",
+                      ].join(" ")}
+                    />
 
-                {mode === "verify" && status === "error" && (
-                  <button
-                    type="button"
-                    onClick={() => void startScanner()}
-                    className="w-full rounded-full bg-white/15 py-2.5 text-xs font-semibold text-white transition hover:bg-white/25 cursor-pointer"
-                  >
-                    Coba Scan Ulang
-                  </button>
-                )}
+                    {status === "loading" && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-black/65">
+                        <Loader2 className="h-7 w-7 animate-spin text-white/80" />
+                      </div>
+                    )}
 
-                {status === "not_enrolled" && (
-                  <button
-                    type="button"
-                    onClick={handleClose}
-                    className="w-full rounded-full bg-white/15 py-2.5 text-xs font-semibold text-white transition hover:bg-white/25 cursor-pointer"
+                    {status === "success" && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-emerald-500/25 backdrop-blur-[2px]">
+                        <CheckCircle2 className="h-14 w-14 text-emerald-400" />
+                      </div>
+                    )}
+
+                    {status === "not_enrolled" && (
+                      <ScanFace className="h-14 w-14 text-white/30" />
+                    )}
+
+                    {status === "ready" && mode === "verify" && (
+                      <motion.div
+                        initial={{ y: -90 }}
+                        animate={{ y: 90 }}
+                        transition={{
+                          repeat: Infinity,
+                          repeatType: "reverse",
+                          duration: 1.8,
+                          ease: "easeInOut",
+                        }}
+                        className="pointer-events-none absolute inset-x-4 h-[2px] bg-gradient-to-r from-transparent via-white/75 to-transparent"
+                      />
+                    )}
+                  </div>
+
+                  <p
+                    className={[
+                      "mt-5 min-h-[38px] text-xs leading-relaxed font-sans",
+                      status === "success"
+                        ? "text-emerald-300"
+                        : status === "error"
+                        ? "text-red-300"
+                        : "text-white/70",
+                    ].join(" ")}
                   >
-                    Kembali ke PIN
-                  </button>
-                )}
-              </div>
+                    {message}
+                  </p>
+
+                  <div className="mt-4 flex w-full flex-col gap-2">
+                    {mode === "enroll" &&
+                      (status === "ready" || status === "error") && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleEnrollCapture()}
+                          className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-white py-2.5 text-xs font-semibold tracking-wide text-black transition hover:bg-white/90 disabled:opacity-50 cursor-pointer"
+                        >
+                          {busy && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          )}
+                          <span>Daftarkan Wajah ({enrolledCount}/3)</span>
+                        </button>
+                      )}
+
+                    {mode === "enroll" && enrolledCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleClearFaces()}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-red-400/30 bg-red-500/10 py-2 text-[11px] font-medium text-red-300 transition hover:bg-red-500/20 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Hapus Data Wajah</span>
+                      </button>
+                    )}
+
+                    {mode === "verify" && status === "error" && (
+                      <button
+                        type="button"
+                        onClick={() => void startCameraAndModels("verify")}
+                        className="w-full rounded-full bg-white/15 py-2.5 text-xs font-semibold text-white transition hover:bg-white/25 cursor-pointer"
+                      >
+                        Coba Scan Ulang
+                      </button>
+                    )}
+
+                    {status === "not_enrolled" && (
+                      <button
+                        type="button"
+                        onClick={handleClose}
+                        className="w-full rounded-full bg-white/15 py-2.5 text-xs font-semibold text-white transition hover:bg-white/25 cursor-pointer"
+                      >
+                        Kembali ke PIN
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           </motion.div>
         </motion.div>

@@ -98,6 +98,13 @@ create table if not exists public.sc_calls (
 create index if not exists idx_sc_calls_callee_status
   on public.sc_calls (callee, status);
 
+create table if not exists public.sc_face_auth (
+  id text primary key,
+  encrypted_descriptor text not null,
+  created_at bigint not null,
+  updated_at bigint not null
+);
+
 -- Private Storage bucket for AES-256-GCM encrypted media (.enc)
 insert into storage.buckets (id, name, public)
 values ('secondchat-media', 'secondchat-media', false)
@@ -111,6 +118,7 @@ alter table public.sc_messages enable row level security;
 alter table public.sc_statuses enable row level security;
 alter table public.sc_push_subscriptions enable row level security;
 alter table public.sc_calls enable row level security;
+alter table public.sc_face_auth enable row level security;
 
 -- Ensure service_role has full access to all tables
 grant all on table public.sc_users to service_role;
@@ -119,3 +127,4 @@ grant all on table public.sc_messages to service_role;
 grant all on table public.sc_statuses to service_role;
 grant all on table public.sc_push_subscriptions to service_role;
 grant all on table public.sc_calls to service_role;
+grant all on table public.sc_face_auth to service_role;

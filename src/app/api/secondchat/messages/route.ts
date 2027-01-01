@@ -64,17 +64,17 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(
     peerParam
       ? {
-          ok: true,
-          me: bundle.me,
-          peer: bundle.peer,
-          messages: bundle.messages,
-          threads: bundle.threads,
-        }
+        ok: true,
+        me: bundle.me,
+        peer: bundle.peer,
+        messages: bundle.messages,
+        threads: bundle.threads,
+      }
       : {
-          ok: true,
-          me: bundle.me,
-          threads: bundle.threads,
-        },
+        ok: true,
+        me: bundle.me,
+        threads: bundle.threads,
+      },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
 }

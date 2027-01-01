@@ -11,10 +11,12 @@ import {
   MessageCircle,
   MessagesSquare,
   Music2,
+  ScanFace,
 } from "lucide-react";
 import { WhatsAppApp } from "@/components/WhatsAppApp";
 import { SecondChatApp } from "@/components/SecondChatApp";
 import { TikTokApp } from "@/components/TikTokApp";
+import { FaceScanModal } from "@/components/FaceScanModal";
 import {
   useCallback,
   useEffect,
@@ -139,6 +141,9 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
     date: "",
   });
   const [activeApp, setActiveApp] = useState<EmbeddedApp>(null);
+  const [faceModalMode, setFaceModalMode] = useState<"verify" | "enroll" | null>(
+    null
+  );
   const [mobileViewport, setMobileViewport] = useState<{
     height: number;
     offsetTop: number;
@@ -650,7 +655,7 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
             </motion.div>
 
             {/* Verifying Indicator */}
-            <div className="mt-6 h-5 flex items-center justify-center">
+            <div className="mt-5 h-5 flex items-center justify-center">
               {isVerifying && (
                 <motion.div
                   initial={{ opacity: 0 }}
@@ -662,6 +667,26 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                 </motion.div>
               )}
             </div>
+
+            {/* Optional Face Recognition Login Button */}
+            <motion.div
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.6, delay: 0.85, ease: EASE_ELEGANT }}
+              className="mt-3"
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFaceModalMode("verify");
+                }}
+                className="group inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-[11px] font-sans font-medium tracking-[0.16em] text-white/85 uppercase backdrop-blur-md transition hover:border-white/45 hover:bg-white/20 hover:text-white active:scale-95 cursor-pointer"
+              >
+                <ScanFace className="h-4 w-4 transition-transform duration-200 group-hover:scale-110" />
+                <span>Scan Wajah</span>
+              </button>
+            </motion.div>
 
             {/* Bottom Prompt (Blinking 0% - 60% opacity, replaced by WRONG PASSWORD on error) */}
             <div className="fixed inset-x-0 bottom-14 sm:bottom-16 md:bottom-20 flex justify-center px-6">
@@ -755,17 +780,29 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
                   BRIGADE STATE
                 </button>
 
-                {/* Minimalist Security Lock / Sign Out Button */}
-                <button
-                  type="button"
-                  onClick={() => void handleLogout()}
-                  title="Kunci & Keluar"
-                  aria-label="Kunci sesi dan keluar"
-                  className="group absolute right-0 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-[11px] font-sans font-medium tracking-[0.12em] text-white/70 uppercase backdrop-blur-md transition-all duration-300 hover:border-white/35 hover:bg-white/15 hover:text-white cursor-pointer"
-                >
-                  <Lock className="h-3.5 w-3.5 transition-transform duration-300 group-hover:scale-105" />
-                  <span className="hidden sm:inline">LOCK</span>
-                </button>
+                {/* Minimalist Face ID Enroll & Security Lock Buttons */}
+                <div className="absolute right-0 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFaceModalMode("enroll")}
+                    title="Daftar / Kelola Face ID"
+                    aria-label="Daftar atau kelola Face ID"
+                    className="group inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-2 text-[11px] font-sans font-medium tracking-[0.1em] text-white/70 uppercase backdrop-blur-md transition-all duration-300 hover:border-white/35 hover:bg-white/15 hover:text-white cursor-pointer"
+                  >
+                    <ScanFace className="h-3.5 w-3.5 transition-transform duration-300 group-hover:scale-105" />
+                    <span className="hidden sm:inline">FACE ID</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    title="Kunci & Keluar"
+                    aria-label="Kunci sesi dan keluar"
+                    className="group inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-[11px] font-sans font-medium tracking-[0.12em] text-white/70 uppercase backdrop-blur-md transition-all duration-300 hover:border-white/35 hover:bg-white/15 hover:text-white cursor-pointer"
+                  >
+                    <Lock className="h-3.5 w-3.5 transition-transform duration-300 group-hover:scale-105" />
+                    <span className="hidden sm:inline">LOCK</span>
+                  </button>
+                </div>
               </motion.header>
             )}
 
@@ -926,6 +963,20 @@ export function BrigadeApp({ initialAuthenticated }: BrigadeAppProps) {
           </motion.section>
         )}
       </AnimatePresence>
+
+      {/* Lightweight Face Recognition Login / Enroll Modal */}
+      <FaceScanModal
+        open={faceModalMode !== null}
+        mode={faceModalMode ?? "verify"}
+        onClose={() => setFaceModalMode(null)}
+        onSuccess={() => {
+          if (faceModalMode === "verify") {
+            setPin("");
+            setErrorMessage(null);
+            setSlide(3);
+          }
+        }}
+      />
     </motion.main>
   );
 }

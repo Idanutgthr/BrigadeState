@@ -493,13 +493,13 @@ function decryptStoredMessage(msg: StoredMessage): SecondChatMessage {
   const replyTo: ReplyPreview | undefined =
     msg.replyToId && msg.replyToFrom
       ? {
-          id: msg.replyToId,
-          from: msg.replyToFrom,
-          text: msg.encryptedReplyText
-            ? decryptText(msg.encryptedReplyText, key)
-            : "",
-          mediaType: msg.replyToMediaType,
-        }
+        id: msg.replyToId,
+        from: msg.replyToFrom,
+        text: msg.encryptedReplyText
+          ? decryptText(msg.encryptedReplyText, key)
+          : "",
+        mediaType: msg.replyToMediaType,
+      }
       : undefined;
 
   return {
@@ -1218,10 +1218,10 @@ export async function saveEncryptedMediaAndMessage(input: {
   replyToId?: string;
 }): Promise<
   | {
-      ok: true;
-      media: { id: string; mediaType: MediaCategory; fileName: string; size: number };
-      message: SecondChatMessage;
-    }
+    ok: true;
+    media: { id: string; mediaType: MediaCategory; fileName: string; size: number };
+    message: SecondChatMessage;
+  }
   | { ok: false; error: string }
 > {
   const id = crypto.randomUUID();
